@@ -2224,10 +2224,299 @@ function abrirModalImportacaoCsvManutencaoDatas(grid) {
 }
 
 
+function obterModoOrdenacaoProdutoManutencaoDatas() {
+    try {
+        var val = sessionStorage.getItem('MANUTENCAO_DATAS_ORDEM_PRODUTO') || localStorage.getItem('MANUTENCAO_DATAS_ORDEM_PRODUTO');
+        return val === 'codigo' ? 'codigo' : 'descricao';
+    } catch (e) {
+        return 'descricao';
+    }
+}
+
+function definirModoOrdenacaoProdutoManutencaoDatas(modo) {
+    var normalizado = modo === 'codigo' ? 'codigo' : 'descricao';
+    try {
+        sessionStorage.setItem('MANUTENCAO_DATAS_ORDEM_PRODUTO', normalizado);
+        localStorage.setItem('MANUTENCAO_DATAS_ORDEM_PRODUTO', normalizado);
+    } catch (e) {}
+    return normalizado;
+}
+
+function obterCampoRegistroManutencao(item, prop) {
+    if (!item || !prop) return null;
+    if (typeof item.get === 'function') {
+        var val = item.get(prop);
+        if (val !== undefined) return val;
+    }
+    if (item.data && item.data[prop] !== undefined) {
+        return item.data[prop];
+    }
+    return item[prop];
+}
+
+function extrairCodigoProdutoManutencao(item) {
+    var codRaw = obterCampoRegistroManutencao(item, 'IDDoProduto');
+    var refRaw = obterCampoRegistroManutencao(item, 'RefDoProduto');
+    var cod = (codRaw !== null && codRaw !== undefined) ? String(codRaw).trim() : '';
+    var ref = (refRaw !== null && refRaw !== undefined) ? String(refRaw).trim() : '';
+
+    if (!cod) {
+        var idRefRaw = obterCampoRegistroManutencao(item, 'IdRefDoProduto');
+        var idRef = (idRefRaw !== null && idRefRaw !== undefined) ? String(idRefRaw).trim() : '';
+        if (idRef) {
+            var idxPonto = idRef.lastIndexOf('.');
+            if (idxPonto !== -1) {
+                cod = idRef.substring(0, idxPonto).trim();
+                if (!ref) ref = idRef.substring(idxPonto + 1).trim();
+            } else {
+                cod = idRef;
+            }
+        }
+    }
+
+    if (!cod) {
+        var prodRaw = obterCampoRegistroManutencao(item, 'Produto');
+        var prod = (prodRaw !== null && prodRaw !== undefined) ? String(prodRaw).trim() : '';
+        if (prod) {
+            var idxSep = prod.indexOf(' -');
+            var trechoCod = idxSep !== -1 ? prod.substring(0, idxSep).trim() : '';
+            if (trechoCod) {
+                var idxPontoProd = trechoCod.lastIndexOf('.');
+                if (idxPontoProd !== -1) {
+                    cod = trechoCod.substring(0, idxPontoProd).trim();
+                    if (!ref) ref = trechoCod.substring(idxPontoProd + 1).trim();
+                } else {
+                    cod = trechoCod;
+                }
+            }
+        }
+    }
+
+    return { cod: cod, ref: ref };
+}
+
+function extrairDescricaoProdutoManutencao(item) {
+    var nomeRaw = obterCampoRegistroManutencao(item, 'NomeDoProduto');
+    var nome = (nomeRaw !== null && nomeRaw !== undefined) ? String(nomeRaw).trim() : '';
+    if (nome) return nome;
+
+    var prodRaw = obterCampoRegistroManutencao(item, 'Produto');
+    var prod = (prodRaw !== null && prodRaw !== undefined) ? String(prodRaw).trim() : '';
+    if (!prod) return '';
+
+    var idxSep = prod.indexOf(' -');
+    if (idxSep !== -1) {
+        return prod.substring(idxSep + 2).trim();
+    }
+    return prod;
+}
+
+function compararStringsNaturaisManutencao(strA, strB) {
+    var cmp = strA.localeCompare(strB, 'pt-BR', { numeric: true, sensitivity: 'base' });
+    if (cmp !== 0) return cmp;
+    return strA.localeCompare(strB, 'pt-BR', { sensitivity: 'base' });
+}
+
+function compararProdutoManutencaoDatas(itemA, itemB, modo, direction) {
+    var mult = String(direction || 'ASC').toUpperCase() === 'DESC' ? -1 : 1;
+    var cA = extrairCodigoProdutoManutencao(itemA);
+    var cB = extrairCodigoProdutoManutencao(itemB);
+    var dA = extrairDescricaoProdutoManutencao(itemA);
+    var dB = extrairDescricaoProdutoManutencao(itemB);
+
+    function compararNumeroItem() {
+        var numA = obterCampoRegistroManutencao(itemA, 'NumeroDoItem');
+        var numB = obterCampoRegistroManutencao(itemB, 'NumeroDoItem');
+        if (numA !== null && numA !== undefined && numB !== null && numB !== undefined && !isNaN(Number(numA)) && !isNaN(Number(numB))) {
+            var nA = Number(numA);
+            var nB = Number(numB);
+            if (nA !== nB) return (nA < nB ? -1 : 1) * mult;
+        }
+        var itA = String(obterCampoRegistroManutencao(itemA, 'NumeroItemESubitem') || '').trim();
+        var itB = String(obterCampoRegistroManutencao(itemB, 'NumeroItemESubitem') || '').trim();
+        if (itA !== itB) return compararStringsNaturaisManutencao(itA, itB) * mult;
+        return 0;
+    }
+
+    if (modo === 'codigo') {
+        if (!cA.cod && !cB.cod) {
+            return compararStringsNaturaisManutencao(dA, dB) * mult;
+        }
+        if (!cA.cod) return 1;
+        if (!cB.cod) return -1;
+
+        var cmpCod = compararStringsNaturaisManutencao(cA.cod, cB.cod);
+        if (cmpCod !== 0) return cmpCod * mult;
+
+        if (cA.ref !== cB.ref) {
+            if (!cA.ref) return 1;
+            if (!cB.ref) return -1;
+            var cmpRef = compararStringsNaturaisManutencao(cA.ref, cB.ref);
+            if (cmpRef !== 0) return cmpRef * mult;
+        }
+
+        if (dA !== dB) {
+            var cmpDescTie = compararStringsNaturaisManutencao(dA, dB);
+            if (cmpDescTie !== 0) return cmpDescTie * mult;
+        }
+        return compararNumeroItem();
+    }
+
+    // Modo 'descricao'
+    if (!dA && !dB) {
+        if (!cA.cod && !cB.cod) return 0;
+        if (!cA.cod) return 1;
+        if (!cB.cod) return -1;
+        return compararStringsNaturaisManutencao(cA.cod, cB.cod) * mult;
+    }
+    if (!dA) return 1;
+    if (!dB) return -1;
+
+    var cmpDesc = compararStringsNaturaisManutencao(dA, dB);
+    if (cmpDesc !== 0) return cmpDesc * mult;
+
+    if (cA.cod !== cB.cod) {
+        if (!cA.cod) return 1;
+        if (!cB.cod) return -1;
+        var cmpCodTie = compararStringsNaturaisManutencao(cA.cod, cB.cod);
+        if (cmpCodTie !== 0) return cmpCodTie * mult;
+    }
+    if (cA.ref !== cB.ref) {
+        if (!cA.ref) return 1;
+        if (!cB.ref) return -1;
+        var cmpRefTie = compararStringsNaturaisManutencao(cA.ref, cB.ref);
+        if (cmpRefTie !== 0) return cmpRefTie * mult;
+    }
+    return compararNumeroItem();
+}
+
+function obterColunaProdutoManutencao(grid) {
+    if (!grid || grid.isDestroyed) return null;
+    try {
+        var cols = [];
+        if (grid.headerCt && typeof grid.headerCt.getGridColumns === 'function') {
+            cols = grid.headerCt.getGridColumns() || [];
+        }
+        if ((!cols || cols.length === 0) && Array.isArray(grid.columns)) {
+            cols = grid.columns;
+        }
+        for (var i = 0; i < cols.length; i++) {
+            if (cols[i] && cols[i].dataIndex === 'Produto') {
+                return cols[i];
+            }
+        }
+    } catch (e) {}
+    return null;
+}
+
+function ordenarStoreProdutoManutencaoLocal(grid, modo, direction) {
+    if (!grid || grid.isDestroyed) return false;
+    var store = grid.getStore ? grid.getStore() : null;
+    if (!store || !store.data || typeof store.data.sortBy !== 'function') return false;
+
+    var dir = String(direction || 'ASC').toUpperCase() === 'DESC' ? 'DESC' : 'ASC';
+
+    try {
+        if (store.sorters && typeof store.sorters.clear === 'function' && typeof store.decodeSorters === 'function') {
+            store.sorters.clear();
+            store.sorters.addAll(store.decodeSorters([{ property: 'Produto', direction: dir }]));
+        }
+    } catch (e) {}
+
+    store.data.sortBy(function(r1, r2) {
+        return compararProdutoManutencaoDatas(r1, r2, modo, dir);
+    });
+
+    store.fireEvent('datachanged', store);
+    store.fireEvent('refresh', store);
+
+    var colProduto = obterColunaProdutoManutencao(grid);
+    if (colProduto && typeof colProduto.setSortState === 'function') {
+        try {
+            colProduto.setSortState(dir, false, true);
+        } catch (e) {}
+    }
+    return true;
+}
+
+function configurarOrdenacaoProdutoManutencaoDatas(grid) {
+    if (!grid || grid.isDestroyed) return;
+    var store = grid.getStore ? grid.getStore() : null;
+    if (!store || store._agOrdemProdutoHooked) return;
+
+    var origSort = store.sort;
+    if (typeof origSort !== 'function') return;
+
+    store.sort = function(sorters, direction, where, doSort) {
+        var prop = null;
+        var dir = 'ASC';
+
+        if (typeof sorters === 'string') {
+            prop = sorters;
+            dir = direction || 'ASC';
+        } else if (Array.isArray(sorters) && sorters.length > 0 && sorters[0]) {
+            prop = sorters[0].property;
+            dir = sorters[0].direction || 'ASC';
+        } else if (sorters && typeof sorters === 'object') {
+            prop = sorters.property;
+            dir = sorters.direction || 'ASC';
+        }
+
+        if (prop === 'Produto') {
+            var modo = obterModoOrdenacaoProdutoManutencaoDatas();
+            var count = typeof this.getCount === 'function' ? this.getCount() : 0;
+            var total = typeof this.getTotalCount === 'function' ? this.getTotalCount() : (this.totalCount || 0);
+            if (count > 0 && (modo === 'codigo' || count >= total)) {
+                var gridAtual = obterGridSelecaoManutencaoDatas() || grid;
+                if (ordenarStoreProdutoManutencaoLocal(gridAtual, modo, dir)) {
+                    return;
+                }
+            }
+        }
+
+        return origSort.apply(this, arguments);
+    };
+    store._agOrdemProdutoHooked = true;
+}
+
+function aplicarAlteracaoModoOrdenacaoProdutoManutencao(grid, novoModo) {
+    if (!grid || grid.isDestroyed) return;
+    var store = grid.getStore ? grid.getStore() : null;
+    if (!store) return;
+
+    var colProduto = obterColunaProdutoManutencao(grid);
+    var dir = 'ASC';
+    if (colProduto && (colProduto.sortState === 'ASC' || colProduto.sortState === 'DESC')) {
+        dir = colProduto.sortState;
+    } else if (store.sorters && typeof store.sorters.first === 'function') {
+        var primeiroSorter = store.sorters.first();
+        if (primeiroSorter && primeiroSorter.property === 'Produto' && (primeiroSorter.direction === 'ASC' || primeiroSorter.direction === 'DESC')) {
+            dir = primeiroSorter.direction;
+        }
+    }
+
+    var count = typeof store.getCount === 'function' ? store.getCount() : 0;
+    var total = typeof store.getTotalCount === 'function' ? store.getTotalCount() : (store.totalCount || 0);
+    if (count === 0) return;
+
+    if (novoModo === 'codigo' || count >= total) {
+        ordenarStoreProdutoManutencaoLocal(grid, novoModo, dir);
+    } else {
+        if (colProduto && typeof colProduto.setSortState === 'function') {
+            try {
+                colProduto.setSortState(dir, false, true);
+            } catch (e) {}
+        }
+        store.sort({ property: 'Produto', direction: dir });
+    }
+}
+
 function configurarGridSelecaoManutencaoDatas(grid) {
     if (!grid || grid.isDestroyed || !isGridSelecaoManutencaoDatas(grid)) return;
 
     try {
+        configurarOrdenacaoProdutoManutencaoDatas(grid);
+
         // 1. Toolbar Superior (Filtro Doc. / Cód. Auxiliar somente)
         var topTb = grid.getDockedItems ? grid.getDockedItems('toolbar[dock="top"]')[0] : (grid.down ? grid.down('toolbar[dock="top"]') : null);
         if (topTb) {
@@ -2275,7 +2564,7 @@ function configurarGridSelecaoManutencaoDatas(grid) {
                     }
                 });
 
-                                topTb.add(chk);
+                topTb.add(chk);
 
                 if (!topTb.down('#sepImportarCsvTop')) {
                     topTb.add({
@@ -2324,6 +2613,59 @@ function configurarGridSelecaoManutencaoDatas(grid) {
                     });
                     topTb.add(btnNovo);
                     if (topTb.updateLayout) topTb.updateLayout();
+                }
+            }
+
+            // Botão para alternar ordenação da coluna Produto entre Descrição e Código do Produto
+            var modoOrdemProd = obterModoOrdenacaoProdutoManutencaoDatas();
+            var btnOrdemProd = topTb.down ? topTb.down('#btnOrdenarProdutoManutencao') : null;
+            if (!btnOrdemProd) {
+                if (!topTb.down('#sepOrdenarProdutoTop')) {
+                    topTb.add({
+                        xtype: 'tbseparator',
+                        itemId: 'sepOrdenarProdutoTop'
+                    });
+                }
+
+                btnOrdemProd = Ext.create('Ext.button.Button', {
+                    itemId: 'btnOrdenarProdutoManutencao',
+                    text: modoOrdemProd === 'codigo' ? 'Ordenar Produto: Cód. Produto' : 'Ordenar Produto: Descrição',
+                    tooltip: 'Alterna a ordenação da coluna Produto entre Descrição (padrão do ERP) e Código do Produto (cod_produto)',
+                    cls: 'ag-btn-extjs' + (modoOrdemProd === 'codigo' ? ' ag-btn-ordem-codigo' : ''),
+                    handler: function(btn) {
+                        var novoModo = (obterModoOrdenacaoProdutoManutencaoDatas() === 'codigo') ? 'descricao' : 'codigo';
+                        definirModoOrdenacaoProdutoManutencaoDatas(novoModo);
+
+                        btn.setText(novoModo === 'codigo' ? 'Ordenar Produto: Cód. Produto' : 'Ordenar Produto: Descrição');
+                        if (novoModo === 'codigo') {
+                            btn.addCls('ag-btn-ordem-codigo');
+                        } else {
+                            btn.removeCls('ag-btn-ordem-codigo');
+                        }
+
+                        var g = btn.up('grid') || obterGridSelecaoManutencaoDatas();
+                        aplicarAlteracaoModoOrdenacaoProdutoManutencao(g, novoModo);
+
+                        if (typeof mostrarToastNotificacao === 'function') {
+                            mostrarToastNotificacao(
+                                novoModo === 'codigo'
+                                    ? 'Ordenação de Produto alterada para: <b>Código do Produto</b>'
+                                    : 'Ordenação de Produto alterada para: <b>Descrição</b>'
+                            );
+                        }
+                    }
+                });
+                topTb.add(btnOrdemProd);
+                if (topTb.updateLayout) topTb.updateLayout();
+            } else {
+                var txtEsperado = modoOrdemProd === 'codigo' ? 'Ordenar Produto: Cód. Produto' : 'Ordenar Produto: Descrição';
+                if (btnOrdemProd.text !== txtEsperado && typeof btnOrdemProd.setText === 'function') {
+                    btnOrdemProd.setText(txtEsperado);
+                }
+                if (modoOrdemProd === 'codigo') {
+                    if (typeof btnOrdemProd.addCls === 'function') btnOrdemProd.addCls('ag-btn-ordem-codigo');
+                } else {
+                    if (typeof btnOrdemProd.removeCls === 'function') btnOrdemProd.removeCls('ag-btn-ordem-codigo');
                 }
             }
         }
@@ -2728,6 +3070,21 @@ function injetarEstilosPersonalizados() {
             background: linear-gradient(to bottom, #d0e3f8 0%, #e6effa 100%) !important;
             border-color: #6d93c0 !important;
             box-shadow: inset 0 1px 2px rgba(0,0,0,0.15) !important;
+        }
+        .ag-btn-ordem-codigo {
+            background: #eef2ff linear-gradient(to bottom, #ffffff 0%, #c7d2fe 100%) !important;
+            border-color: #6366f1 !important;
+        }
+        .ag-btn-ordem-codigo .x-btn-inner {
+            color: #3730a3 !important;
+            font-weight: bold !important;
+        }
+        .ag-btn-ordem-codigo:hover, .ag-btn-ordem-codigo.x-btn-over {
+            background: linear-gradient(to bottom, #eef2ff 0%, #a5b4fc 100%) !important;
+            border-color: #4f46e5 !important;
+        }
+        .ag-btn-ordem-codigo:hover .x-btn-inner, .ag-btn-ordem-codigo.x-btn-over .x-btn-inner {
+            color: #312e81 !important;
         }
 
         /* Botão / Badge de OPs Bloqueadas por MRP na Toolbar */
@@ -7402,10 +7759,47 @@ const extJsInitializationMonitor = setInterval(() => {
                         if (sf && sf.getValue) termoBusca = sf.getValue();
                     }
 
-                    if (isDocAuxAtivo && termoBusca && termoBusca.trim() !== '') {
-                        var t = termoBusca.trim().toUpperCase();
+                    var modoOrdemProd = obterModoOrdenacaoProdutoManutencaoDatas();
+                    var sortProp = null;
+                    var sortDir = 'ASC';
+                    try {
+                        var sortParam = options.params && options.params.sort;
+                        if (typeof sortParam === 'string' && sortParam.trim() !== '') {
+                            sortParam = window.Ext.decode(sortParam);
+                        }
+                        if (Array.isArray(sortParam) && sortParam.length > 0 && sortParam[0]) {
+                            sortProp = sortParam[0].property;
+                            sortDir = sortParam[0].direction || 'ASC';
+                        } else if (sortParam && typeof sortParam === 'object' && sortParam.property) {
+                            sortProp = sortParam.property;
+                            sortDir = sortParam.direction || 'ASC';
+                        }
+                    } catch (e) {}
+
+                    if (!sortProp && gridMD) {
+                        var stMD = gridMD.getStore ? gridMD.getStore() : null;
+                        var firstSorter = (stMD && stMD.sorters && typeof stMD.sorters.first === 'function') ? stMD.sorters.first() : null;
+                        if (firstSorter && firstSorter.property) {
+                            sortProp = firstSorter.property;
+                            sortDir = firstSorter.direction || 'ASC';
+                        } else {
+                            var colProd = obterColunaProdutoManutencao(gridMD);
+                            if (colProd && (colProd.sortState === 'ASC' || colProd.sortState === 'DESC')) {
+                                sortProp = 'Produto';
+                                sortDir = colProd.sortState;
+                            }
+                        }
+                    }
+
+                    var precisaFiltrarDocAux = !!(isDocAuxAtivo && termoBusca && termoBusca.trim() !== '');
+                    var precisaOrdenarPorCodigo = (modoOrdemProd === 'codigo' && sortProp === 'Produto');
+
+                    if (precisaFiltrarDocAux || precisaOrdenarPorCodigo) {
                         var jsonRes = window.Ext.decode(response.responseText);
-                        if (jsonRes && Array.isArray(jsonRes.registros)) {
+                        var modificouJson = false;
+
+                        if (precisaFiltrarDocAux && jsonRes && Array.isArray(jsonRes.registros)) {
+                            var t = termoBusca.trim().toUpperCase();
                             var totalOriginal = jsonRes.total || jsonRes.registros.length;
                             var filtrados = jsonRes.registros.filter(function(reg) {
                                 return registroCorrespondeDocOuAux(reg, t);
@@ -7415,8 +7809,19 @@ const extJsInitializationMonitor = setInterval(() => {
                                 var diff = jsonRes.registros.length - filtrados.length;
                                 jsonRes.registros = filtrados;
                                 jsonRes.total = Math.max(filtrados.length, totalOriginal - diff);
-                                response.responseText = window.Ext.encode(jsonRes);
+                                modificouJson = true;
                             }
+                        }
+
+                        if (precisaOrdenarPorCodigo && jsonRes && Array.isArray(jsonRes.registros) && jsonRes.registros.length > 1) {
+                            jsonRes.registros.sort(function(a, b) {
+                                return compararProdutoManutencaoDatas(a, b, 'codigo', sortDir);
+                            });
+                            modificouJson = true;
+                        }
+
+                        if (modificouJson) {
+                            response.responseText = window.Ext.encode(jsonRes);
                         }
                     }
                 } catch(e) {
