@@ -1617,80 +1617,308 @@ function registroCorrespondeDocOuAux(reg, termo) {
 
 function converterDataBr(str) {
     if (!str) return null;
-    if (str instanceof Date) return str;
-    var partes = String(str).trim().split(/[\/\-]/);
-    if (partes.length === 3) {
-        var dia = parseInt(partes[0], 10);
-        var mes = parseInt(partes[1], 10) - 1;
-        var ano = parseInt(partes[2], 10);
+    if (str instanceof Date) return isNaN(str.getTime()) ? null : str;
+    var limpo = String(str).trim().replace(/^["']|["']$/g, '');
+    if (!limpo) return null;
+    var parteData = limpo.split(/[\sT]/)[0];
+    var partes = parteData.split(/[\/\-]/);
+    if (partes.length !== 3) return null;
+
+    var dia, mes, ano;
+    if (partes[0].length === 4) {
+        // Formato ISO: YYYY-MM-DD
+        ano = parseInt(partes[0], 10);
+        mes = parseInt(partes[1], 10) - 1;
+        dia = parseInt(partes[2], 10);
+    } else {
+        // Formato BR: DD/MM/YYYY ou DD-MM-YYYY
+        dia = parseInt(partes[0], 10);
+        mes = parseInt(partes[1], 10) - 1;
+        ano = parseInt(partes[2], 10);
         if (ano < 100) ano += 2000;
-        return new Date(ano, mes, dia);
     }
-    return new Date();
+
+    if (isNaN(dia) || isNaN(mes) || isNaN(ano) || mes < 0 || mes > 11 || dia < 1 || dia > 31) {
+        return null;
+    }
+    var dt = new Date(ano, mes, dia);
+    if (isNaN(dt.getTime())) return null;
+    return dt;
+}
+
+function normalizarTextoCabecalhoCsv(str) {
+    var s = String(str || '').trim().toLowerCase();
+    try {
+        s = s.normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+    } catch (e) {}
+    return s.replace(/[^a-z0-9]/g, '');
+}
+
+function extrairNumeroPedidoSop(valor) {
+    var s = String(valor || '').trim().toUpperCase();
+    if (!s) return '';
+    if (/^\d+$/.test(s)) {
+        return String(parseInt(s, 10));
+    }
+    var m = s.match(/(?:-|\s|^)(\d+)$/);
+    if (m && m[1]) {
+        return String(parseInt(m[1], 10));
+    }
+    return s;
+}
+
+function normalizarCodigoProdutoCsv(valor) {
+    var s = String(valor || '').trim().toUpperCase();
+    if (!s) return { cod: '', ref: '', completo: '' };
+    var idxTraco = s.indexOf(' -');
+    if (idxTraco !== -1) {
+        s = s.substring(0, idxTraco).trim();
+    }
+    var idxPonto = s.lastIndexOf('.');
+    if (idxPonto > 0) {
+        var c = s.substring(0, idxPonto).trim();
+        var r = s.substring(idxPonto + 1).trim();
+        return { cod: c, ref: r, completo: c + '.' + r };
+    }
+    return { cod: s, ref: '', completo: s };
+}
+
+function normalizarAuxiliarManutencao(valor) {
+    return String(valor || '').trim().toUpperCase().replace(/\s+/g, ' ').replace(/\s*-\s*/g, ' - ');
+}
+
+function dividirAuxiliarBaseESufixo(valorNorm) {
+    var s = normalizarAuxiliarManutencao(valorNorm);
+    if (!s) return { base: '', sufixo: '' };
+    var idx = s.indexOf(' - ');
+    if (idx !== -1) {
+        return {
+            base: s.substring(0, idx).trim(),
+            sufixo: s.substring(idx + 3).trim()
+        };
+    }
+    return { base: s, sufixo: '' };
+}
+
+function auxiliarCorrespondeManutencao(csvAux, regAux) {
+    var aCsv = normalizarAuxiliarManutencao(csvAux);
+    var aReg = normalizarAuxiliarManutencao(regAux);
+    if (!aCsv || !aReg) return false;
+    if (aCsv === aReg) return true;
+
+    var pCsv = dividirAuxiliarBaseESufixo(aCsv);
+    var pReg = dividirAuxiliarBaseESufixo(aReg);
+
+    // Se ambos especificam sufixo (ex: - I vs - M), exige sufixo igual
+    if (pCsv.sufixo && pReg.sufixo && pCsv.sufixo !== pReg.sufixo) {
+        return false;
+    }
+
+    if (pCsv.base === pReg.base) return true;
+
+    var baseCsvSemP = pCsv.base.replace(/(\/\d+)P$/i, '$1');
+    var baseRegSemP = pReg.base.replace(/(\/\d+)P$/i, '$1');
+    return baseCsvSemP !== '' && baseCsvSemP === baseRegSemP;
+}
+
+function dividirLinhaCsvRespeitandoAspas(linha, sep) {
+    var res = [];
+    var atual = '';
+    var emAspas = false;
+    for (var i = 0; i < linha.length; i++) {
+        var ch = linha.charAt(i);
+        if (ch === '"') {
+            if (emAspas && linha.charAt(i + 1) === '"') {
+                atual += '"';
+                i++;
+            } else {
+                emAspas = !emAspas;
+            }
+        } else if (ch === sep && !emAspas) {
+            res.push(atual.trim().replace(/^["']|["']$/g, ''));
+            atual = '';
+        } else {
+            atual += ch;
+        }
+    }
+    res.push(atual.trim().replace(/^["']|["']$/g, ''));
+    return res;
+}
+
+function ehStringDataCsv(val) {
+    var s = String(val || '').trim();
+    return /^\d{1,2}[\/\-]\d{1,2}[\/\-]\d{2,4}(?:\s+\d{2}:\d{2}(?::\d{2})?)?$/.test(s) ||
+           /^\d{4}-\d{2}-\d{2}(?:[T\s].*)?$/.test(s);
+}
+
+function detectarMapaCabecalhoCsv(colunas) {
+    var mapa = {};
+    var qtdReconhecidas = 0;
+
+    for (var c = 0; c < colunas.length; c++) {
+        var norm = normalizarTextoCabecalhoCsv(colunas[c]);
+        if (!norm) continue;
+
+        if (norm === 'codpedido' || norm === 'pedido' || norm === 'sop' || norm === 'documento' || norm === 'doc' ||
+            norm === 'numdoc' || norm === 'numerodocumento' || norm === 'numerododocumento' ||
+            norm === 'numerocompletodocumento' || norm === 'op' || norm === 'orp') {
+            if (mapa.codPedido === undefined) { mapa.codPedido = c; qtdReconhecidas++; }
+        } else if (norm === 'codauxiliar' || norm === 'codigoauxiliar' || norm === 'auxiliar' ||
+                   norm === 'codigodedocumentoauxiliar' || norm === 'codestruturado' ||
+                   norm === 'codigoestruturado' || norm === 'estruturado' || norm === 'codest') {
+            if (mapa.codAuxiliar === undefined) { mapa.codAuxiliar = c; qtdReconhecidas++; }
+        } else if (norm === 'codproduto' || norm === 'codigoproduto' || norm === 'codigodoproduto' ||
+                   norm === 'idproduto' || norm === 'iddoproduto' || norm === 'idrefdoproduto' ||
+                   norm === 'produto' || norm === 'prod' || norm === 'codprod' || norm === 'sku' || norm === 'referencia') {
+            if (mapa.codProduto === undefined) { mapa.codProduto = c; qtdReconhecidas++; }
+        } else if (norm === 'item' || norm === 'numitem' || norm === 'numeroitem' ||
+                   norm === 'numerodoitem' || norm === 'numeroitemesubitem') {
+            if (mapa.item === undefined) { mapa.item = c; qtdReconhecidas++; }
+        } else if (norm === 'novadata' || norm === 'data' || norm === 'dtprevisao' || norm === 'previsao' ||
+                   norm === 'dataprevisao' || norm === 'novaprevisao') {
+            if (mapa.novaData === undefined) { mapa.novaData = c; qtdReconhecidas++; }
+        } else if (norm === 'datainicio' || norm === 'dtinicio' || norm === 'previsaoinicio' ||
+                   norm === 'novaprevisaoinicio' || norm === 'dataprevisaoinicio') {
+            if (mapa.dataInicio === undefined) { mapa.dataInicio = c; qtdReconhecidas++; }
+        } else if (norm === 'datafim' || norm === 'datatermino' || norm === 'dtfim' || norm === 'dttermino' ||
+                   norm === 'previsaofim' || norm === 'previsaotermino' || norm === 'novaprevisaofim' ||
+                   norm === 'novaprevisaotermino' || norm === 'dataprevisaofinal' || norm === 'dataprevisaotermino') {
+            if (mapa.dataFim === undefined) { mapa.dataFim = c; qtdReconhecidas++; }
+        }
+    }
+
+    return qtdReconhecidas > 0 ? mapa : null;
 }
 
 function parsearCsvManutencaoDatas(texto) {
     if (!texto || typeof texto !== 'string') return [];
-    var linhas = texto.split(/\r?\n/);
+    var textoLimpo = texto.replace(/^\uFEFF/, '');
+    var linhas = textoLimpo.split(/\r?\n/);
     var itens = [];
-    var ehCabecalho = true;
+    var mapaCabecalho = null;
+    var primeiraLinhaNaoVazia = true;
 
     for (var i = 0; i < linhas.length; i++) {
         var linha = linhas[i].trim();
         if (!linha) continue;
 
-        // Detecta separador (; ou , ou tab)
+        // Detecta separador prioritario: Tab > ; > | > ,
         var sep = ';';
         if (linha.indexOf('\t') !== -1) sep = '\t';
         else if (linha.indexOf(';') !== -1) sep = ';';
+        else if (linha.indexOf('|') !== -1) sep = '|';
         else if (linha.indexOf(',') !== -1) sep = ',';
 
-        var colunas = linha.split(sep).map(function(c) {
-            return c.trim().replace(/^["']|["']$/g, '');
-        });
+        var colunas = dividirLinhaCsvRespeitandoAspas(linha, sep);
 
-        // Ignora cabecalho comum (se primeira linha contiver palavras-chave)
-        var linhaLower = linha.toLowerCase();
-        if (ehCabecalho && (linhaLower.indexOf('doc') !== -1 || linhaLower.indexOf('op') !== -1 || linhaLower.indexOf('item') !== -1)) {
-            ehCabecalho = false;
-            continue;
-        }
-        ehCabecalho = false;
-
-        var col0 = colunas[0] || '';
-        if (!col0) continue;
-
-        var doc = col0;
-        var numItem = colunas[1] || '';
-        var codAux = '';
-        var novaData = '';
-
-        // Se coluna 2 ou 3 for data (formato DD/MM/AAAA)
-        if (colunas[2] && /^\d{1,2}\/\d{1,2}\/\d{4}/.test(colunas[2])) {
-            novaData = colunas[2];
-        } else if (colunas[3] && /^\d{1,2}\/\d{1,2}\/\d{4}/.test(colunas[3])) {
-            codAux = colunas[2] || '';
-            novaData = colunas[3];
-        } else {
-            codAux = colunas[2] || '';
-            if (colunas[3] && /^\d{1,2}\/\d{1,2}\/\d{4}/.test(colunas[3])) {
-                novaData = colunas[3];
-            } else if (colunas[4] && /^\d{1,2}\/\d{1,2}\/\d{4}/.test(colunas[4])) {
-                novaData = colunas[4];
+        if (primeiraLinhaNaoVazia) {
+            primeiraLinhaNaoVazia = false;
+            var mapaDetectado = detectarMapaCabecalhoCsv(colunas);
+            if (mapaDetectado) {
+                mapaCabecalho = mapaDetectado;
+                continue;
             }
         }
 
-        // Se numItem parecer data, ajusta
-        if (/^\d{1,2}\/\d{1,2}\/\d{4}/.test(numItem)) {
-            novaData = numItem;
-            numItem = '';
+        var codPedidoRaw = '';
+        var codAuxiliar = '';
+        var codProduto = '';
+        var numItem = '';
+        var novaData = '';
+        var dataInicio = '';
+        var dataFim = '';
+
+        if (mapaCabecalho) {
+            if (mapaCabecalho.codPedido !== undefined) codPedidoRaw = colunas[mapaCabecalho.codPedido] || '';
+            if (mapaCabecalho.codAuxiliar !== undefined) codAuxiliar = colunas[mapaCabecalho.codAuxiliar] || '';
+            if (mapaCabecalho.codProduto !== undefined) codProduto = colunas[mapaCabecalho.codProduto] || '';
+            if (mapaCabecalho.item !== undefined) numItem = colunas[mapaCabecalho.item] || '';
+            if (mapaCabecalho.novaData !== undefined) novaData = colunas[mapaCabecalho.novaData] || '';
+            if (mapaCabecalho.dataInicio !== undefined) dataInicio = colunas[mapaCabecalho.dataInicio] || '';
+            if (mapaCabecalho.dataFim !== undefined) dataFim = colunas[mapaCabecalho.dataFim] || '';
+        } else {
+            // Classificacao heuristica quando nao ha cabecalho
+            for (var c = 0; c < colunas.length; c++) {
+                var val = (colunas[c] || '').trim();
+                if (!val) continue;
+
+                if (ehStringDataCsv(val)) {
+                    if (!novaData && !dataInicio) {
+                        novaData = val;
+                    } else if (!dataFim) {
+                        if (!dataInicio) dataInicio = novaData;
+                        dataFim = val;
+                        novaData = '';
+                    }
+                    continue;
+                }
+
+                // Codigo auxiliar / Estruturado geralmente possui "/" (ex: PTN0024/26, PTB6422/26P - I)
+                if (val.indexOf('/') !== -1) {
+                    if (!codAuxiliar) codAuxiliar = val;
+                    continue;
+                }
+
+                // Formato completo de SOP (ex: 100-SOP-1 -22914)
+                if (/SOP/i.test(val) && /\d/.test(val)) {
+                    if (!codPedidoRaw) codPedidoRaw = val;
+                    continue;
+                }
+
+                // Numero inteiro puro
+                if (/^\d+$/.test(val)) {
+                    if (!codPedidoRaw && c === 0) {
+                        codPedidoRaw = val;
+                    } else if (!codPedidoRaw && codAuxiliar && !codProduto && parseInt(val, 10) >= 100) {
+                        codPedidoRaw = val;
+                    } else if (codPedidoRaw && !codProduto && parseInt(val, 10) >= 1000) {
+                        codProduto = val;
+                    } else if (!numItem) {
+                        numItem = val;
+                    } else if (!codProduto) {
+                        codProduto = val;
+                    }
+                    continue;
+                }
+
+                // Numero decimal pequeno (ex: 1.0, 26.0) -> item se ja tiver pedido ou auxiliar
+                if (/^\d{1,3}\.\d+$/.test(val)) {
+                    if ((codPedidoRaw || codAuxiliar) && !numItem) {
+                        numItem = val;
+                    } else if (!codProduto) {
+                        codProduto = val;
+                    }
+                    continue;
+                }
+
+                // Codigo alfanumerico de produto (ex: PTN012110000, PTN012110000.0, PTN012110000.0 -DESC)
+                if (!codProduto) {
+                    codProduto = val;
+                } else if (!codAuxiliar) {
+                    codAuxiliar = val;
+                }
+            }
         }
 
+        // Fallback se o usuario passou cod_auxiliar no campo documento (ex: pelo cabecalho "documento")
+        if (codPedidoRaw && codPedidoRaw.indexOf('/') !== -1 && !codAuxiliar) {
+            codAuxiliar = codPedidoRaw;
+            codPedidoRaw = '';
+        }
+
+        var codPedidoExtraido = codPedidoRaw ? extrairNumeroPedidoSop(codPedidoRaw) : '';
+        if (!codPedidoExtraido && !codAuxiliar) continue;
+
         itens.push({
-            documento: doc,
+            linhaOriginal: i + 1,
+            codPedido: codPedidoExtraido,
+            documentoOriginal: codPedidoRaw,
+            codAuxiliar: codAuxiliar,
+            codProduto: codProduto,
             item: numItem,
-            codigoAuxiliar: codAux,
-            novaData: novaData
+            novaData: novaData,
+            dataInicio: dataInicio,
+            dataFim: dataFim
         });
     }
 
@@ -1699,49 +1927,97 @@ function parsearCsvManutencaoDatas(texto) {
 
 function itemCorrespondeAoRegistro(itemCsv, reg) {
     if (!itemCsv || !reg) return false;
-    var docCsv = String(itemCsv.documento || '').trim().toUpperCase();
+    var codPedidoCsv = String(itemCsv.codPedido || '').trim().toUpperCase();
+    var codAuxCsv = String(itemCsv.codAuxiliar || '').trim();
+    var codProdCsv = String(itemCsv.codProduto || '').trim();
     var itemNumCsv = String(itemCsv.item || '').trim();
-    var codAuxCsv = String(itemCsv.codigoAuxiliar || '').trim().toUpperCase();
 
     var regData = reg.data || reg;
     var regDocNum = String(regData.NumeroDoDocumento !== undefined && regData.NumeroDoDocumento !== null ? regData.NumeroDoDocumento : '').trim().toUpperCase();
     var regDocCompleto = String(regData.NumeroCompletoDocumento !== undefined && regData.NumeroCompletoDocumento !== null ? regData.NumeroCompletoDocumento : '').trim().toUpperCase();
-    var regCodAux = String(regData.CodigoDeDocumentoAuxiliar !== undefined && regData.CodigoDeDocumentoAuxiliar !== null ? regData.CodigoDeDocumentoAuxiliar : '').trim().toUpperCase();
+    var regCodAux = String(regData.CodigoDeDocumentoAuxiliar !== undefined && regData.CodigoDeDocumentoAuxiliar !== null ? regData.CodigoDeDocumentoAuxiliar : '').trim();
     var regItem = String(regData.NumeroDoItem !== undefined && regData.NumeroDoItem !== null ? regData.NumeroDoItem : '').trim();
     var regItemESubitem = String(regData.NumeroItemESubitem !== undefined && regData.NumeroItemESubitem !== null ? regData.NumeroItemESubitem : '').trim();
 
-    // 1. Validar documento / OP / codigo auxiliar
-    var bateuDoc = false;
-    if (docCsv) {
-        var matchNumCsv = docCsv.match(/(?:-|\s|^)(\d+)$/);
-        var puroNumCsv = matchNumCsv ? matchNumCsv[1] : docCsv;
+    // 1. Validar Pedido (cod_pedido SOP) OU Codigo Auxiliar (Estruturado)
+    var bateuPedido = false;
+    if (codPedidoCsv) {
+        var puroCsv = extrairNumeroPedidoSop(codPedidoCsv);
+        var puroRegDoc = regDocNum ? extrairNumeroPedidoSop(regDocNum) : '';
+        var puroRegCompleto = regDocCompleto ? extrairNumeroPedidoSop(regDocCompleto) : '';
 
-        if (regDocNum && (regDocNum === puroNumCsv || regDocNum === docCsv)) {
-            bateuDoc = true;
-        } else if (regDocCompleto && (regDocCompleto.indexOf(docCsv) !== -1 || (puroNumCsv && regDocCompleto.indexOf(puroNumCsv) !== -1))) {
-            bateuDoc = true;
-        } else if (regCodAux && (regCodAux === docCsv || (codAuxCsv && regCodAux === codAuxCsv))) {
-            bateuDoc = true;
+        if (puroRegDoc && puroRegDoc === puroCsv) {
+            bateuPedido = true;
+        } else if (puroRegCompleto && puroRegCompleto === puroCsv) {
+            bateuPedido = true;
+        } else if (regDocCompleto && regDocCompleto === codPedidoCsv) {
+            bateuPedido = true;
         }
-    } else if (codAuxCsv && regCodAux && regCodAux === codAuxCsv) {
-        bateuDoc = true;
     }
 
-    if (!bateuDoc) return false;
+    var bateuAux = false;
+    if (codAuxCsv && regCodAux) {
+        bateuAux = auxiliarCorrespondeManutencao(codAuxCsv, regCodAux);
+    }
 
-    // 2. Validar item (se informado no CSV)
+    if (!bateuPedido && !bateuAux) return false;
+
+    // 2. Validar cod_produto (IDDoProduto / IdRefDoProduto)
+    if (codProdCsv) {
+        var csvP = normalizarCodigoProdutoCsv(codProdCsv);
+        var regCod = String(regData.IDDoProduto !== undefined && regData.IDDoProduto !== null ? regData.IDDoProduto : '').trim().toUpperCase();
+        var regRef = String(regData.RefDoProduto !== undefined && regData.RefDoProduto !== null ? regData.RefDoProduto : '').trim().toUpperCase();
+        var regIdRef = String(regData.IdRefDoProduto !== undefined && regData.IdRefDoProduto !== null ? regData.IdRefDoProduto : '').trim().toUpperCase();
+
+        if (!regCod && !regIdRef && regData.Produto) {
+            var regFallback = normalizarCodigoProdutoCsv(regData.Produto);
+            regCod = regFallback.cod;
+            regRef = regFallback.ref;
+            regIdRef = regFallback.completo;
+        }
+
+        var bateuProd = false;
+        if (csvP.ref) {
+            if ((regCod && regCod === csvP.cod && (!regRef || regRef === csvP.ref)) ||
+                (regIdRef && regIdRef === csvP.completo)) {
+                bateuProd = true;
+            }
+        } else if (csvP.cod) {
+            if ((regCod && regCod === csvP.cod) ||
+                (regIdRef && (regIdRef === csvP.cod || regIdRef.indexOf(csvP.cod + '.') === 0))) {
+                bateuProd = true;
+            }
+        }
+
+        if (!bateuProd) return false;
+    }
+
+    // 3. Validar item (opcional - se nao informado, seleciona todos os itens correspondentes do pedido, inclusive cod_produto duplicados)
     if (itemNumCsv) {
         var itemNumFloat = parseFloat(itemNumCsv);
         var regItemFloat = parseFloat(regItemESubitem || regItem);
-        if (!isNaN(itemNumFloat) && !isNaN(regItemFloat)) {
-            if (itemNumFloat === regItemFloat) return true;
+        if (!isNaN(itemNumFloat) && !isNaN(regItemFloat) && itemNumFloat === regItemFloat) {
+            return true;
         }
-        if (regItem === itemNumCsv || regItemESubitem === itemNumCsv) return true;
+        if (regItem === itemNumCsv || regItemESubitem === itemNumCsv) {
+            return true;
+        }
         return false;
     }
 
-    // Se nao especificou item no CSV, bate com todos os itens do documento
     return true;
+}
+
+function obterChaveItemManutencao(modelReg) {
+    if (!modelReg) return '';
+    var d = modelReg.data || modelReg;
+    var docKey = (d.IDDoDocumento !== undefined && d.IDDoDocumento !== null && d.IDDoDocumento !== '')
+        ? String(d.IDDoDocumento)
+        : String(d.NumeroDoDocumento || d.NumeroCompletoDocumento || '');
+    var numItem = (d.NumeroDoItem !== undefined && d.NumeroDoItem !== null) ? String(d.NumeroDoItem) : '';
+    var numSub = (d.NumeroDoSubItem !== undefined && d.NumeroDoSubItem !== null) ? String(d.NumeroDoSubItem) : '0';
+    if (d.ID && !docKey) return String(d.ID);
+    return docKey + '|' + numItem + '|' + numSub;
 }
 
 function adicionarItemSeNaoExistir(lista, modelReg) {
@@ -1755,7 +2031,7 @@ function adicionarItemSeNaoExistir(lista, modelReg) {
     for (var i = 0; i < lista.length; i++) {
         var exist = lista[i].data || lista[i];
         var idIgual = (idDoc && exist.IDDoDocumento && exist.IDDoDocumento == idDoc) ||
-                      (numDoc && (exist.NumeroDoDocumento == numDoc || exist.NumeroCompletoDocumento == numDoc));
+                      (!idDoc && numDoc && (exist.NumeroDoDocumento == numDoc || exist.NumeroCompletoDocumento == numDoc));
         if (idIgual && exist.NumeroDoItem == numItem && (exist.NumeroDoSubItem == numSub || (!exist.NumeroDoSubItem && !numSub))) {
             lista[i] = modelReg;
             return false;
@@ -1768,13 +2044,14 @@ function adicionarItemSeNaoExistir(lista, modelReg) {
 function avancarParaPasso3Manutencao(ctrl, grid) {
     if (!ctrl) ctrl = (grid && grid._controllerManutencao) || obterControllerManutencao(grid);
 
-    // 1. Tenta acionar clicando no botao "Proximo" da barra de ferramentas superior do assistente
+    // 1. Tenta acionar clicando no botao "Proximo" visivel da barra de ferramentas superior do assistente
     var botoes = Ext.ComponentQuery.query('button') || [];
     var clicou = false;
     for (var i = 0; i < botoes.length; i++) {
         var b = botoes[i];
         var txt = (b.text || '').toLowerCase().trim();
-        if ((txt === 'próximo' || txt === 'proximo' || txt.indexOf('próximo') !== -1 || txt.indexOf('proximo') !== -1) && !b.isDisabled()) {
+        var visivel = !b.isVisible || b.isVisible(true);
+        if (visivel && (txt === 'próximo' || txt === 'proximo' || txt.indexOf('próximo') !== -1 || txt.indexOf('proximo') !== -1) && !b.isDisabled()) {
             try {
                 if (typeof b.handler === 'function') {
                     b.handler.call(b.scope || b, b);
@@ -1788,44 +2065,65 @@ function avancarParaPasso3Manutencao(ctrl, grid) {
     }
     if (clicou) return;
 
-    // 2. Se nao achou o botao na barra, tenta via controller
+    // 2. Se nao achou o botao visivel na barra, tenta via controller da aba atual
     if (grid) {
         var p = grid.up('EditViewDeSelecaoDeDocumentoParaManutencaoDeDatas') || grid.up('formularioPadrao') || grid.up('panel');
         var cfg = (p && p.config) ? p.config : null;
-        if (ctrl && cfg && typeof ctrl.acaoProximo === 'function') {
+        var ctrlReal = (cfg && cfg.contexto) ? cfg.contexto : ctrl;
+        if (ctrlReal && cfg && typeof ctrlReal.acaoProximo === 'function') {
             try {
-                ctrl.acaoProximo(cfg);
+                ctrlReal.acaoProximo(cfg);
                 return;
             } catch(e) {}
         }
-        if (ctrl && ctrl.assistente && typeof ctrl.ativarPasso === 'function' && cfg) {
+        if (ctrlReal && ctrlReal.assistente && typeof ctrlReal.ativarPasso === 'function' && cfg) {
             try {
-                ctrl.ativarPasso(cfg, ctrl.assistente.setarPasso(3));
+                ctrlReal.ativarPasso(cfg, ctrlReal.assistente.setarPasso(3));
                 return;
             } catch(e) {}
         }
     }
 }
 
+function obterFormatacaoItemCsv(it) {
+    var partes = [];
+    if (it.codPedido) partes.push('SOP ' + it.codPedido);
+    if (it.codAuxiliar) partes.push(it.codAuxiliar);
+    if (it.codProduto) partes.push(it.codProduto);
+    if (it.item) partes.push('Item ' + it.item);
+    return partes.join(' | ') || ('Linha ' + (it.linhaOriginal || '?'));
+}
+
 function buscarItensNoServidorEAvancar(ctrl, grid, itensCsv, dtIniVal, dtFimVal, motivoVal, obsVal, win, progressBar, lblStatus, btnAcao) {
-    var mapaOps = {};
+    var mapaPedidos = {};
     itensCsv.forEach(function(it) {
-        var d = String(it.documento || '').trim();
-        if (d) {
-            var matchNum = d.match(/(?:-|\s|^)(\d+)$/);
-            var puro = matchNum ? matchNum[1] : d;
-            if (!mapaOps[puro]) {
-                mapaOps[puro] = [];
-            }
-            mapaOps[puro].push(it);
+        var grupoKey = '';
+        if (it.codPedido) {
+            grupoKey = 'PED:' + it.codPedido;
+        } else if (it.codAuxiliar) {
+            grupoKey = 'AUX:' + normalizarAuxiliarManutencao(it.codAuxiliar);
         }
+        if (!grupoKey) return;
+
+        if (!mapaPedidos[grupoKey]) {
+            mapaPedidos[grupoKey] = {
+                tipo: it.codPedido ? 'pedido' : 'auxiliar',
+                codPedido: it.codPedido || '',
+                codAuxiliar: it.codAuxiliar || '',
+                label: it.codPedido ? ('SOP ' + it.codPedido) : it.codAuxiliar,
+                itens: []
+            };
+        } else if (!mapaPedidos[grupoKey].codAuxiliar && it.codAuxiliar) {
+            mapaPedidos[grupoKey].codAuxiliar = it.codAuxiliar;
+        }
+        mapaPedidos[grupoKey].itens.push(it);
     });
 
-    var listaOps = Object.keys(mapaOps);
-    var totalOps = listaOps.length;
+    var listaGruposKeys = Object.keys(mapaPedidos);
+    var totalGrupos = listaGruposKeys.length;
 
-    if (totalOps === 0) {
-        lblStatus.update('<div style="font-size: 11px; color: #dc2626; font-weight: bold;">Nenhuma OP ou Documento identificado no texto/CSV.</div>');
+    if (totalGrupos === 0) {
+        lblStatus.update('<div style="font-size: 11px; color: #dc2626; font-weight: bold;">Nenhum Codigo de Pedido (SOP) ou Codigo Auxiliar identificado no texto/CSV.</div>');
         btnAcao.setDisabled(false);
         return;
     }
@@ -1833,113 +2131,145 @@ function buscarItensNoServidorEAvancar(ctrl, grid, itensCsv, dtIniVal, dtFimVal,
     btnAcao.setDisabled(true);
     progressBar.setVisible(true);
     progressBar.updateProgress(0, 'Iniciando busca no servidor...');
-    lblStatus.update('<div style="font-size: 11px; color: #15428b; font-weight: bold;">Consultando ' + totalOps + ' OPs no banco de dados do ERP...</div>');
+    lblStatus.update('<div style="font-size: 11px; color: #15428b; font-weight: bold;">Consultando ' + totalGrupos + ' pedido(s) para localizar ' + itensCsv.length + ' linha(s) no ERP...</div>');
 
     var urlListar = (grid.store && grid.store.proxy && grid.store.proxy.url) ? grid.store.proxy.url : '/ag2web.aplicacao/ManutencaoDeDatas/Listar';
     var proxyMethod = 'GET';
 
     var extraParamsPadrao = (grid.store && grid.store.proxy && grid.store.proxy.extraParams) ? grid.store.proxy.extraParams : {};
-    var tmvPadrao = extraParamsPadrao.tmv || extraParamsPadrao.IdDoTipoDeMovimento || (ctrl.model && ctrl.model.data ? ctrl.model.data.IdDoTipoDeMovimento : 'I507');
+    var painelPasso2 = grid.up ? (grid.up('EditViewDeSelecaoDeDocumentoParaManutencaoDeDatas') || grid.up('formularioPadrao') || grid.up('panel')) : null;
+    var modelConfigPasso2 = (painelPasso2 && painelPasso2.config && painelPasso2.config.model && painelPasso2.config.model.data) ? painelPasso2.config.model.data : null;
+
+    var tmvPadrao = extraParamsPadrao.tmv ||
+                    extraParamsPadrao.IdDoTipoDeMovimento ||
+                    (modelConfigPasso2 ? modelConfigPasso2.IdDoTipoDeMovimento : null) ||
+                    (ctrl.model && ctrl.model.data ? ctrl.model.data.IdDoTipoDeMovimento : null) ||
+                    'I507';
+
+    var dataInicialBusca = new Date(2020, 0, 1);
+    if (extraParamsPadrao.dataInicial instanceof Date && !isNaN(extraParamsPadrao.dataInicial.getTime()) && extraParamsPadrao.dataInicial < dataInicialBusca) {
+        dataInicialBusca = extraParamsPadrao.dataInicial;
+    }
+    var dataFinalBusca = new Date(2030, 11, 31);
+    if (extraParamsPadrao.dataFinal instanceof Date && !isNaN(extraParamsPadrao.dataFinal.getTime()) && extraParamsPadrao.dataFinal > dataFinalBusca) {
+        dataFinalBusca = extraParamsPadrao.dataFinal;
+    }
 
     if (!Array.isArray(ctrl.listaDeItensParaManutencao)) {
         ctrl.listaDeItensParaManutencao = [];
     }
 
-    var itensEncontrados = 0;
-    var opsConcluidas = 0;
-    var opsNaoEncontradas = [];
+    var chavesItensEncontrados = {};
+    var linhasCsvEncontradas = {};
+    var gruposConcluidos = 0;
+    var gruposNaoEncontrados = [];
     var cancelado = false;
 
-    // 0. Pre-verificacao no store local da grid (se registros ja estiverem na pagina visivel)
-    var registrosLocais = (grid.store && grid.store.getRange) ? grid.store.getRange() : [];
-    if (registrosLocais.length > 0) {
-        listaOps.forEach(function(opKey) {
-            var itensDestaOp = mapaOps[opKey] || [];
-            for (var r = 0; r < registrosLocais.length; r++) {
-                var rec = registrosLocais[r];
-                for (var k = 0; k < itensDestaOp.length; k++) {
-                    var itCsv = itensDestaOp[k];
-                    if (itemCorrespondeAoRegistro(itCsv, rec)) {
-                        var modelReg = Ext.create('GMF.model.Projecao.MovimentacaoDeEntradaESaida.ManutencaoDeDatas.ProjecaoDeManutencaoDeDatasDeProducao', rec.data || rec);
-                        var dataIniFinal = itCsv.novaData ? converterDataBr(itCsv.novaData) : dtIniVal;
-                        var dataFimFinal = itCsv.novaData ? converterDataBr(itCsv.novaData) : (dtFimVal || dtIniVal);
-
-                        modelReg.data.DataPrevisaoInicioAtual = dataIniFinal;
-                        modelReg.data.DataPrevisaoFinalAtual = dataFimFinal;
-                        modelReg.data.CodigoDoMotivo = motivoVal;
-                        modelReg.data.Observacao = obsVal;
-
-                        adicionarItemSeNaoExistir(ctrl.listaDeItensParaManutencao, modelReg);
-                        itensEncontrados++;
-                    }
-                }
-            }
+    if (win && typeof win.on === 'function') {
+        win.on('beforeclose', function() {
+            cancelado = true;
         });
     }
 
-    var CONCORRENCIA = 4;
-    var indiceOpAtual = 0;
+    function aplicarMatchNoRegistro(itCsv, modelReg) {
+        var dataIniFinal = converterDataBr(itCsv.dataInicio) || converterDataBr(itCsv.novaData) || dtIniVal;
+        var dataFimFinal = converterDataBr(itCsv.dataFim) || converterDataBr(itCsv.novaData) || dtFimVal || dataIniFinal;
 
-    function processarProximaOp() {
-        if (cancelado) return;
+        modelReg.data.DataPrevisaoInicioAtual = dataIniFinal;
+        modelReg.data.DataPrevisaoFinalAtual = dataFimFinal;
+        modelReg.data.CodigoDoMotivo = motivoVal;
+        modelReg.data.Observacao = obsVal;
 
-        if (indiceOpAtual >= totalOps) {
-            if (opsConcluidas >= totalOps) {
-                finalizarBusca();
-            }
-            return;
-        }
+        adicionarItemSeNaoExistir(ctrl.listaDeItensParaManutencao, modelReg);
+        chavesItensEncontrados[obterChaveItemManutencao(modelReg)] = true;
+        linhasCsvEncontradas[itCsv.linhaOriginal] = true;
+    }
 
-        var opAtual = listaOps[indiceOpAtual++];
-        var itensDestaOp = mapaOps[opAtual] || [];
-        var codAuxPrimeiro = (itensDestaOp[0] && itensDestaOp[0].codigoAuxiliar) ? String(itensDestaOp[0].codigoAuxiliar).trim() : '';
-
-        // Monta os exatos parametros esperados pelo metodo C# ActionResult Listar(...)
-        // NUNCA incluir nomes duplicados ou variantes PascalCase (ex: DataInicial)
-        // pois o ASP.NET MVC combina chaves duplicadas em string separada por virgula ("data1,data2")
-        function montarParams(termo, usarRangeDoc) {
-            var p = {
-                page: 1,
-                start: 0,
-                limit: 100,
-                tmv: tmvPadrao,
-                dataInicial: new Date(2020, 0, 1),
-                dataFinal: new Date(2030, 11, 31)
-            };
-
-            if (extraParamsPadrao.idDoProduto) {
-                p.idDoProduto = extraParamsPadrao.idDoProduto;
-            }
-
-            if (usarRangeDoc) {
-                var numInt = parseInt(termo, 10);
-                if (!isNaN(numInt)) {
-                    p.numeroDocumentoInicial = numInt;
-                    p.numeroDocumentoFinal = numInt;
+    // 0. Pre-verificacao no store local da grid se todos os registros ja estiverem carregados
+    var registrosLocais = (grid.store && grid.store.getRange) ? grid.store.getRange() : [];
+    var totalLocal = (grid.store && grid.store.getTotalCount) ? grid.store.getTotalCount() : registrosLocais.length;
+    if (registrosLocais.length > 0 && registrosLocais.length >= totalLocal) {
+        for (var rLoc = 0; rLoc < registrosLocais.length; rLoc++) {
+            var recLoc = registrosLocais[rLoc];
+            var modelLoc = Ext.create('GMF.model.Projecao.MovimentacaoDeEntradaESaida.ManutencaoDeDatas.ProjecaoDeManutencaoDeDatasDeProducao', recLoc.data || recLoc);
+            for (var iCsvLoc = 0; iCsvLoc < itensCsv.length; iCsvLoc++) {
+                var itLoc = itensCsv[iCsvLoc];
+                if (itemCorrespondeAoRegistro(itLoc, modelLoc)) {
+                    aplicarMatchNoRegistro(itLoc, modelLoc);
                 }
-            } else {
-                p.valorDeConsulta = termo;
             }
+        }
+    }
 
-            return p;
+    var CONCORRENCIA = 4;
+    var indiceGrupoAtual = 0;
+
+    function montarEstrategiasGrupo(grupo) {
+        var estrategias = [];
+        var vistas = {};
+
+        function addEstrategia(usarRangeDoc, termo) {
+            if (termo === null || termo === undefined || termo === '') return;
+            var chave = (usarRangeDoc ? 'R:' : 'Q:') + String(termo).toUpperCase();
+            if (vistas[chave]) return;
+            vistas[chave] = true;
+            estrategias.push({ usarRangeDoc: usarRangeDoc, termo: termo });
         }
 
-        function tentarConsulta(tentativaIdx) {
-            var params;
-            if (tentativaIdx === 1) {
-                // Tentativa 1: busca pelo numero da OP via valorDeConsulta
-                params = montarParams(opAtual, false);
-            } else if (tentativaIdx === 2 && codAuxPrimeiro) {
-                // Tentativa 2: busca pelo Codigo Auxiliar (ex: LBX0153/26P)
-                params = montarParams(codAuxPrimeiro, false);
-            } else if (tentativaIdx === 3) {
-                // Tentativa 3: busca via filtro de faixa de documento (numeroDocumentoInicial / Final)
-                params = montarParams(opAtual, true);
-            } else {
-                opsNaoEncontradas.push(opAtual);
-                avancarProgresso();
-                return;
+        if (grupo.codPedido) {
+            var numInt = parseInt(grupo.codPedido, 10);
+            if (!isNaN(numInt) && /^\d+$/.test(grupo.codPedido)) {
+                addEstrategia(true, numInt);
             }
+            addEstrategia(false, grupo.codPedido);
+        }
+
+        if (grupo.codAuxiliar) {
+            var auxNorm = String(grupo.codAuxiliar).trim();
+            addEstrategia(false, auxNorm);
+
+            var partesAux = dividirAuxiliarBaseESufixo(auxNorm);
+            if (partesAux.base && partesAux.base !== auxNorm.toUpperCase()) {
+                addEstrategia(false, partesAux.base);
+            }
+            var baseSemP = (partesAux.base || auxNorm).replace(/(\/\d+)P$/i, '$1');
+            if (baseSemP && baseSemP !== auxNorm.toUpperCase()) {
+                addEstrategia(false, baseSemP);
+            }
+        }
+
+        return estrategias;
+    }
+
+    // Monta os exatos parametros esperados pelo metodo C# ActionResult Listar(...)
+    // Nunca duplicar nomes camelCase/PascalCase nem incluir idDoProduto da tela 1
+    function montarParamsConsulta(estrategia, startOffset, pageNum) {
+        var p = {
+            page: pageNum || 1,
+            start: startOffset || 0,
+            limit: 500,
+            tmv: tmvPadrao,
+            dataInicial: dataInicialBusca,
+            dataFinal: dataFinalBusca
+        };
+
+        if (estrategia.usarRangeDoc) {
+            p.numeroDocumentoInicial = estrategia.termo;
+            p.numeroDocumentoFinal = estrategia.termo;
+        } else {
+            p.valorDeConsulta = estrategia.termo;
+        }
+        return p;
+    }
+
+    function buscarTodasPaginasEstrategia(estrategia, aoConcluir) {
+        var todosRegistros = [];
+        var maxPaginas = 4; // Ate 2.000 itens por pedido
+
+        function buscarPagina(paginaIdx) {
+            if (cancelado) return;
+            var startOffset = paginaIdx * 500;
+            var params = montarParamsConsulta(estrategia, startOffset, paginaIdx + 1);
 
             Ext.Ajax.request({
                 url: urlListar,
@@ -1948,92 +2278,174 @@ function buscarItensNoServidorEAvancar(ctrl, grid, itensCsv, dtIniVal, dtFimVal,
                 timeout: 30000,
                 _isBuscaAutomaticaCsv: true,
                 success: function(resp) {
+                    if (cancelado) return;
                     var dados;
                     try {
                         dados = Ext.decode(resp.responseText);
-                    } catch(e) {
+                    } catch (e) {
                         dados = {};
                     }
+                    var regs = (dados && Array.isArray(dados.registros)) ? dados.registros : [];
+                    var totalServidor = (dados && typeof dados.total === 'number') ? dados.total : regs.length;
 
-                    var registros = (dados && Array.isArray(dados.registros)) ? dados.registros : [];
-                    var achouAlgum = false;
-
-                    if (registros.length > 0) {
-                        for (var r = 0; r < registros.length; r++) {
-                            var regRaw = registros[r];
-                            var modelReg = Ext.create('GMF.model.Projecao.MovimentacaoDeEntradaESaida.ManutencaoDeDatas.ProjecaoDeManutencaoDeDatasDeProducao', regRaw);
-
-                            for (var k = 0; k < itensDestaOp.length; k++) {
-                                var itCsv = itensDestaOp[k];
-                                if (itemCorrespondeAoRegistro(itCsv, modelReg)) {
-                                    achouAlgum = true;
-                                    var dataIniFinal = itCsv.novaData ? converterDataBr(itCsv.novaData) : dtIniVal;
-                                    var dataFimFinal = itCsv.novaData ? converterDataBr(itCsv.novaData) : (dtFimVal || dtIniVal);
-
-                                    modelReg.data.DataPrevisaoInicioAtual = dataIniFinal;
-                                    modelReg.data.DataPrevisaoFinalAtual = dataFimFinal;
-                                    modelReg.data.CodigoDoMotivo = motivoVal;
-                                    modelReg.data.Observacao = obsVal;
-
-                                    adicionarItemSeNaoExistir(ctrl.listaDeItensParaManutencao, modelReg);
-                                    itensEncontrados++;
-                                }
-                            }
-                        }
+                    for (var i = 0; i < regs.length; i++) {
+                        todosRegistros.push(regs[i]);
                     }
 
-                    if (achouAlgum) {
-                        avancarProgresso();
+                    if (regs.length >= 500 && todosRegistros.length < totalServidor && (paginaIdx + 1) < maxPaginas) {
+                        buscarPagina(paginaIdx + 1);
                     } else {
-                        tentarConsulta(tentativaIdx + 1);
+                        aoConcluir(true, todosRegistros);
                     }
                 },
                 failure: function() {
-                    tentarConsulta(tentativaIdx + 1);
+                    if (cancelado) return;
+                    aoConcluir(false, todosRegistros);
                 }
             });
         }
 
-        function avancarProgresso() {
-            opsConcluidas++;
-            var pct = totalOps > 0 ? (opsConcluidas / totalOps) : 1;
-            progressBar.updateProgress(pct, Math.round(pct * 100) + '% (' + opsConcluidas + ' de ' + totalOps + ' OPs)');
-            lblStatus.update('<div style="font-size: 11px; color: #1e293b;">Buscando no servidor... <b>' + itensEncontrados + '</b> item(ns) prontos localizados.</div>');
+        buscarPagina(0);
+    }
 
-            if (indiceOpAtual < totalOps) {
-                processarProximaOp();
-            } else if (opsConcluidas >= totalOps) {
+    function processarProximoGrupo() {
+        if (cancelado) return;
+
+        if (indiceGrupoAtual >= totalGrupos) {
+            if (gruposConcluidos >= totalGrupos) {
                 finalizarBusca();
             }
+            return;
         }
 
-        tentarConsulta(1);
+        var keyGrupo = listaGruposKeys[indiceGrupoAtual++];
+        var grupo = mapaPedidos[keyGrupo];
+        var itensDesteGrupo = grupo.itens || [];
+
+        // Se todas as linhas deste grupo ja foram satisfeitas pelo cache local completo, pula chamada de rede
+        var todasJaEncontradasLocal = itensDesteGrupo.every(function(it) {
+            return !!linhasCsvEncontradas[it.linhaOriginal];
+        });
+        if (todasJaEncontradasLocal) {
+            avancarProgresso();
+            return;
+        }
+
+        var estrategias = montarEstrategiasGrupo(grupo);
+
+        function tentarEstrategia(estIdx) {
+            if (cancelado) return;
+            if (estIdx >= estrategias.length) {
+                var algumaLinhaBateu = itensDesteGrupo.some(function(it) {
+                    return !!linhasCsvEncontradas[it.linhaOriginal];
+                });
+                if (!algumaLinhaBateu) {
+                    gruposNaoEncontrados.push(grupo.label);
+                }
+                avancarProgresso();
+                return;
+            }
+
+            buscarTodasPaginasEstrategia(estrategias[estIdx], function(sucesso, todosRegistros) {
+                if (cancelado) return;
+
+                if (sucesso && todosRegistros.length > 0) {
+                    // Itera por TODOS os registros sem dar break para selecionar todos os cod_produto repetidos no pedido
+                    for (var r = 0; r < todosRegistros.length; r++) {
+                        var modelReg = Ext.create('GMF.model.Projecao.MovimentacaoDeEntradaESaida.ManutencaoDeDatas.ProjecaoDeManutencaoDeDatasDeProducao', todosRegistros[r]);
+                        for (var k = 0; k < itensDesteGrupo.length; k++) {
+                            var itCsv = itensDesteGrupo[k];
+                            if (itemCorrespondeAoRegistro(itCsv, modelReg)) {
+                                aplicarMatchNoRegistro(itCsv, modelReg);
+                            }
+                        }
+                    }
+
+                    var todasLinhasBateram = itensDesteGrupo.every(function(it) {
+                        return !!linhasCsvEncontradas[it.linhaOriginal];
+                    });
+                    if (todasLinhasBateram) {
+                        avancarProgresso();
+                        return;
+                    }
+
+                    // Se esta estrategia trouxe registros que pertencem a este pedido (mas algum cod_produto nao existe nele), nao precisa repetir outras estrategias do mesmo pedido
+                    var algumaBateu = itensDesteGrupo.some(function(it) {
+                        return !!linhasCsvEncontradas[it.linhaOriginal];
+                    });
+                    if (algumaBateu) {
+                        avancarProgresso();
+                        return;
+                    }
+                }
+
+                tentarEstrategia(estIdx + 1);
+            });
+        }
+
+        tentarEstrategia(0);
+    }
+
+    function avancarProgresso() {
+        gruposConcluidos++;
+        var totalUnicosAtual = Object.keys(chavesItensEncontrados).length;
+        var pct = totalGrupos > 0 ? (gruposConcluidos / totalGrupos) : 1;
+        progressBar.updateProgress(pct, Math.round(pct * 100) + '% (' + gruposConcluidos + ' de ' + totalGrupos + ' pedidos)');
+        lblStatus.update('<div style="font-size: 11px; color: #1e293b;">Consultando servidor (TMV ' + tmvPadrao + ')... <b>' + totalUnicosAtual + '</b> item(ns) localizado(s).</div>');
+
+        if (indiceGrupoAtual < totalGrupos) {
+            processarProximoGrupo();
+        } else if (gruposConcluidos >= totalGrupos) {
+            finalizarBusca();
+        }
     }
 
     function finalizarBusca() {
+        if (cancelado) return;
         btnAcao.setDisabled(false);
         progressBar.updateProgress(1, '100% - Busca concluida!');
 
-        if (itensEncontrados > 0) {
-            var msgSucesso = '<div style="font-size: 12px; color: #15803d; font-weight: bold; margin-top: 6px;">' + itensEncontrados + ' item(ns) localizado(s) no servidor e preparados com as novas datas!</div>';
-            if (opsNaoEncontradas.length > 0) {
-                msgSucesso += '<div style="font-size: 10px; color: #b45309; margin-top: 4px;">OPs nao localizadas no ERP (' + opsNaoEncontradas.length + '): ' + opsNaoEncontradas.slice(0, 8).join(', ') + (opsNaoEncontradas.length > 8 ? '...' : '') + '</div>';
+        var totalUnicos = Object.keys(chavesItensEncontrados).length;
+        var itensNaoEncontrados = [];
+        for (var i = 0; i < itensCsv.length; i++) {
+            if (!linhasCsvEncontradas[itensCsv[i].linhaOriginal]) {
+                itensNaoEncontrados.push(obterFormatacaoItemCsv(itensCsv[i]));
+            }
+        }
+
+        if (itensNaoEncontrados.length > 0) {
+            console.warn('[ERP Optimizer] Itens da lista/CSV nao localizados no ERP:', itensNaoEncontrados);
+        }
+
+        if (totalUnicos > 0) {
+            var linhasEncontradasCount = Object.keys(linhasCsvEncontradas).length;
+            var msgSucesso = '<div style="font-size: 12px; color: #15803d; font-weight: bold; margin-top: 6px;">' +
+                             totalUnicos + ' item(ns) localizado(s) no ERP (de ' + linhasEncontradasCount + ' linha(s) da lista) e preparados com as novas datas!</div>';
+            if (itensNaoEncontrados.length > 0) {
+                msgSucesso += '<div style="font-size: 10px; color: #b45309; margin-top: 4px;">Nao localizados (' + itensNaoEncontrados.length + '): ' +
+                              itensNaoEncontrados.slice(0, 6).join('; ') + (itensNaoEncontrados.length > 6 ? '...' : '') + '</div>';
             }
             msgSucesso += '<div style="font-size: 11px; color: #15428b; font-weight: 600; margin-top: 6px;">Avancando para o Passo 3 (Confirmacao)...</div>';
             lblStatus.update(msgSucesso);
 
             setTimeout(function() {
+                if (cancelado) return;
                 try { win.close(); } catch(e) {}
                 avancarParaPasso3Manutencao(ctrl, grid);
                 mostrarToastNotificacao(ctrl.listaDeItensParaManutencao.length + ' item(ns) carregados para confirmacao no Passo 3!');
-            }, 1000);
+            }, itensNaoEncontrados.length > 0 ? 2000 : 1000);
         } else {
-            lblStatus.update('<div style="font-size: 11px; color: #dc2626; font-weight: bold; margin-top: 6px;">Nenhum dos itens informados foi localizado no servidor do ERP. Verifique se os numeros das OPs estao corretos.</div>');
+            var exemplosNaoEnc = itensNaoEncontrados.slice(0, 4).join('; ');
+            lblStatus.update(
+                '<div style="font-size: 11px; color: #dc2626; font-weight: bold; margin-top: 6px;">Nenhum item localizado no servidor para TMV "' + tmvPadrao + '". ' +
+                'Verifique se o cod_pedido (SOP), cod_auxiliar e cod_produto estao corretos' +
+                (exemplosNaoEnc ? ' (ex: ' + exemplosNaoEnc + ').' : '.') + '</div>'
+            );
         }
     }
 
-    for (var i = 0; i < Math.min(CONCORRENCIA, totalOps); i++) {
-        processarProximaOp();
+    for (var i = 0; i < Math.min(CONCORRENCIA, totalGrupos); i++) {
+        processarProximoGrupo();
     }
 }
 
@@ -2041,14 +2453,52 @@ function abrirModalImportacaoCsvManutencaoDatas(grid) {
     if (!grid || grid.isDestroyed) return;
     var ctrl = obterControllerManutencao(grid);
 
+    var lblStatus = Ext.create('Ext.Component', {
+        itemId: 'lblStatusCsv',
+        html: '<div style="font-size: 11px; color: #64748b; margin-top: 6px;">Cole os dados ou carregue o CSV e clique em Buscar no Servidor e Avancar para o Passo 3.</div>'
+    });
+
+    function atualizarPreviaCsv(texto) {
+        var linhasLidas = parsearCsvManutencaoDatas(texto);
+        if (linhasLidas.length === 0) {
+            if (texto && texto.trim() !== '') {
+                lblStatus.update('<div style="font-size: 11px; color: #b45309; font-weight: bold; margin-top: 6px;">Nenhum pedido (SOP) ou codigo auxiliar identificado no texto atual.</div>');
+            } else {
+                lblStatus.update('<div style="font-size: 11px; color: #64748b; margin-top: 6px;">Cole os dados ou carregue o CSV e clique em Buscar no Servidor e Avancar para o Passo 3.</div>');
+            }
+            return;
+        }
+        var pedidosSet = {};
+        var comProduto = 0;
+        for (var i = 0; i < linhasLidas.length; i++) {
+            var k = linhasLidas[i].codPedido ? ('P:' + linhasLidas[i].codPedido) : ('A:' + normalizarAuxiliarManutencao(linhasLidas[i].codAuxiliar));
+            pedidosSet[k] = true;
+            if (linhasLidas[i].codProduto) comProduto++;
+        }
+        var qtdPedidos = Object.keys(pedidosSet).length;
+        lblStatus.update(
+            '<div style="font-size: 11px; color: #15803d; font-weight: bold; margin-top: 6px;">Identificados: ' +
+            linhasLidas.length + ' linha(s) em ' + qtdPedidos + ' pedido(s) | Com cod_produto: ' + comProduto + '.</div>'
+        );
+    }
+
+    var timerPreviaCsv = null;
     var txtCsv = Ext.create('Ext.form.field.TextArea', {
         itemId: 'txtConteudoCsv',
-        fieldLabel: 'Conteudo CSV ou Lista de OPs',
+        fieldLabel: 'Conteudo CSV ou Lista (cod_pedido ou cod_auxiliar + cod_produto)',
         labelAlign: 'top',
-        emptyText: 'Cole aqui os dados do CSV exportado pelo painel ou uma lista simples de OPs.\n\nExemplos aceitos:\n2013;5.0;30/10/2026\n20489;1.0;30/10/2026\n\nOu apenas o numero das OPs (uma por linha):\n2013\n20489\n21372',
-        height: 180,
+        emptyText: 'Cole aqui o CSV ou lista por Pedido (SOP) / Codigo Auxiliar + Codigo do Produto.\n\nExemplos aceitos:\ncod_pedido;cod_produto;nova_data\n22914;PTN012110000;30/12/2026\nPTN0024/26;PTN003510000.0;30/12/2026\n100-SOP-1 -22914;PTN013010000\n\nSe houver 2 itens com o mesmo cod_produto no mesmo pedido, ambos serao selecionados.',
+        height: 185,
         width: '100%',
-        cls: 'ag-textarea-csv'
+        cls: 'ag-textarea-csv',
+        listeners: {
+            change: function(campo, novoVal) {
+                if (timerPreviaCsv) clearTimeout(timerPreviaCsv);
+                timerPreviaCsv = setTimeout(function() {
+                    atualizarPreviaCsv(novoVal);
+                }, 250);
+            }
+        }
     });
 
     var dtInicio = Ext.create('Ext.form.field.Date', {
@@ -2086,7 +2536,7 @@ function abrirModalImportacaoCsvManutencaoDatas(grid) {
     var txtObs = Ext.create('Ext.form.field.Text', {
         itemId: 'txtObsCsv',
         fieldLabel: 'Observacao',
-        value: 'Adiantamento de producao - itens prontos',
+        value: 'Alteracao de datas em massa via lista/CSV',
         width: '100%',
         labelWidth: 130
     });
@@ -2100,11 +2550,6 @@ function abrirModalImportacaoCsvManutencaoDatas(grid) {
         hidden: true,
         cls: 'ag-progressbar-lote',
         margin: '8 0 4 0'
-    });
-
-    var lblStatus = Ext.create('Ext.Component', {
-        itemId: 'lblStatusCsv',
-        html: '<div style="font-size: 11px; color: #64748b; margin-top: 6px;">Cole os dados ou carregue o CSV e clique em Buscar no Servidor e Avancar para o Passo 3.</div>'
     });
 
     var btnCarregarArquivo = Ext.create('Ext.button.Button', {
@@ -2124,8 +2569,7 @@ function abrirModalImportacaoCsvManutencaoDatas(grid) {
                 reader.onload = function(evt) {
                     var conteudo = evt.target.result;
                     txtCsv.setValue(conteudo);
-                    var itensLidos = parsearCsvManutencaoDatas(conteudo);
-                    lblStatus.update('<div style="font-size: 11px; color: #15803d; font-weight: bold; margin-top: 6px;">Arquivo carregado com sucesso: ' + itensLidos.length + ' item(ns) identificado(s).</div>');
+                    atualizarPreviaCsv(conteudo);
                 };
                 reader.readAsText(file, 'UTF-8');
                 document.body.removeChild(fileInput);
@@ -2137,7 +2581,7 @@ function abrirModalImportacaoCsvManutencaoDatas(grid) {
 
     var btnBuscarEAvancar = Ext.create('Ext.button.Button', {
         text: 'Buscar no Servidor e Avancar para o Passo 3',
-        tooltip: 'Localiza todos os itens do CSV diretamente no banco do ERP, aplica as novas datas e leva direto para a Confirmacao',
+        tooltip: 'Localiza todos os itens do CSV no ERP por cod_pedido (SOP) ou cod_auxiliar + cod_produto e envia para a Confirmacao',
         cls: 'ag-btn-extjs ag-btn-destaque-csv',
         handler: function() {
             var texto = txtCsv.getValue();
@@ -2157,18 +2601,9 @@ function abrirModalImportacaoCsvManutencaoDatas(grid) {
                 return;
             }
 
-            ctrl = ctrl || (grid && grid._controllerManutencao) || obterControllerManutencao(grid);
+            ctrl = obterControllerManutencao(grid) || ctrl;
             if (!ctrl) {
-                // Tenta instanciacao direta
-                try {
-                    ctrl = Ext.create('GMF.controller.dominio.MovimentacaoDeEntradaESaida.ManutencaoDeDatas.ControllerDeManutencaoDeDatas');
-                    if (ctrl && typeof ctrl.init === 'function') ctrl.init();
-                    window.__ULTIMO_CONTROLLER_MANUTENCAO_DATAS = ctrl;
-                } catch(e) {}
-            }
-
-            if (!ctrl) {
-                lblStatus.update('<div style="font-size: 11px; color: #dc2626; font-weight: bold;">Nao foi possivel carregar o modulo de Manutencao de Datas. Tente recarregar a pagina.</div>');
+                lblStatus.update('<div style="font-size: 11px; color: #dc2626; font-weight: bold;">Nao foi possivel localizar o assistente ativo de Manutencao de Datas. Feche e abra novamente a tela de Manutencao de Datas.</div>');
                 return;
             }
             if (grid) grid._controllerManutencao = ctrl;
@@ -2179,7 +2614,7 @@ function abrirModalImportacaoCsvManutencaoDatas(grid) {
 
     var win = Ext.create('Ext.window.Window', {
         title: 'Manutencao de Datas - Importacao de Itens (via CSV / Lista)',
-        width: 600,
+        width: 620,
         bodyPadding: '14 18',
         modal: true,
         resizable: true,
@@ -2187,7 +2622,7 @@ function abrirModalImportacaoCsvManutencaoDatas(grid) {
             {
                 xtype: 'component',
                 html: '<div style="font-size: 13px; font-weight: bold; color: #15428b; margin-bottom: 4px;">Alteracao de Datas em Massa via CSV / Lista</div>' +
-                      '<div style="font-size: 11px; color: #64748b; margin-bottom: 12px;">Cole a lista exportada do painel ou carregue o CSV. A extensao busca cada OP diretamente no banco do ERP, aplica as novas datas e o motivo P4, e envia tudo direto para a Confirmacao (Passo 3).</div>'
+                      '<div style="font-size: 11px; color: #64748b; margin-bottom: 12px;">Informe cod_pedido (SOP) ou cod_auxiliar (Estruturado) e cod_produto. Quando o mesmo cod_produto existir em mais de um item separado no pedido, todos serao selecionados automaticamente para o Passo 3.</div>'
             },
             btnCarregarArquivo,
             { xtype: 'component', html: '<div style="margin-top: 8px;"></div>' },
@@ -5354,9 +5789,8 @@ var __ULTIMO_CONTROLLER_MANUTENCAO_DATAS = null;
 
 function obterControllerManutencao(grid) {
     if (grid && grid._controllerManutencao) return grid._controllerManutencao;
-    if (window.__ULTIMO_CONTROLLER_MANUTENCAO_DATAS) return window.__ULTIMO_CONTROLLER_MANUTENCAO_DATAS;
 
-    // 1. Procura na arvore hierarquica do grid
+    // 1. Procura na arvore hierarquica do grid (prioridade maxima para a aba atual)
     if (grid) {
         var views = [
             grid.up('EditViewDeSelecaoDeDocumentoParaManutencaoDeDatas'),
@@ -5383,6 +5817,8 @@ function obterControllerManutencao(grid) {
             }
         }
     }
+
+    if (window.__ULTIMO_CONTROLLER_MANUTENCAO_DATAS) return window.__ULTIMO_CONTROLLER_MANUTENCAO_DATAS;
 
     // 2. Procura em todos os componentes de formulario abertos na aplicacao
     if (window.Ext && window.Ext.ComponentQuery) {
@@ -5451,22 +5887,6 @@ function obterControllerManutencao(grid) {
                 }
             }
         }
-    }
-
-    // 4. Instanciacao dinamica como fallback seguro
-    if (window.Ext && window.GMF && window.GMF.controller && window.GMF.controller.dominio &&
-        window.GMF.controller.dominio.MovimentacaoDeEntradaESaida &&
-        window.GMF.controller.dominio.MovimentacaoDeEntradaESaida.ManutencaoDeDatas &&
-        window.GMF.controller.dominio.MovimentacaoDeEntradaESaida.ManutencaoDeDatas.ControllerDeManutencaoDeDatas) {
-        try {
-            var novoCtrl = Ext.create('GMF.controller.dominio.MovimentacaoDeEntradaESaida.ManutencaoDeDatas.ControllerDeManutencaoDeDatas');
-            if (novoCtrl) {
-                if (typeof novoCtrl.init === 'function') novoCtrl.init();
-                novoCtrl.listaDeItensParaManutencao = novoCtrl.listaDeItensParaManutencao || [];
-                window.__ULTIMO_CONTROLLER_MANUTENCAO_DATAS = novoCtrl;
-                return novoCtrl;
-            }
-        } catch(e) {}
     }
 
     return null;
