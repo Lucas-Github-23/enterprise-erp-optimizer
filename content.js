@@ -2944,12 +2944,35 @@ function obterColunaManutencaoPorDataIndex(grid, dataIndex) {
     return null;
 }
 
+function obterColunaCheckboxManutencao(grid) {
+    if (!grid || grid.isDestroyed) return null;
+    try {
+        var cols = [];
+        if (grid.headerCt && grid.headerCt.items && grid.headerCt.items.items) {
+            cols = grid.headerCt.items.items;
+        } else if (grid.headerCt && typeof grid.headerCt.getGridColumns === 'function') {
+            cols = grid.headerCt.getGridColumns() || [];
+        }
+        for (var i = 0; i < cols.length; i++) {
+            var c = cols[i];
+            if (c && (c.isCheckerHd || (c.cls && String(c.cls).indexOf('x-column-header-checkbox') !== -1))) {
+                return c;
+            }
+        }
+    } catch (e) {}
+    return null;
+}
+
 function reorganizarColunasGridSelecaoManutencaoDatas(grid) {
     if (!grid || grid.isDestroyed || !isGridSelecaoManutencaoDatas(grid)) return;
     try {
         var colProd = obterColunaManutencaoPorDataIndex(grid, 'Produto');
         var colCod = obterColunaManutencaoPorDataIndex(grid, 'IDDoProduto');
+        var colCheck = obterColunaCheckboxManutencao(grid);
+        var checkerOk = !colCheck || ((colCheck.width || 0) >= 26 || (colCheck.flex || 0) >= 26);
+
         if (grid._agColunasReorganizadas &&
+            checkerOk &&
             colProd && colProd.renderer === renderizarNomeProdutoSemCodigo &&
             colCod && !colCod.hidden && colCod.renderer === renderizarCodigoProdutoManutencao) {
             return;
@@ -2957,6 +2980,18 @@ function reorganizarColunasGridSelecaoManutencaoDatas(grid) {
 
         var headerCt = grid.headerCt;
         var alterou = false;
+
+        // Garante largura adequada para a coluna de checkbox (evita esmagamento pelo forceFit)
+        if (colCheck && !checkerOk) {
+            colCheck.minWidth = 26;
+            colCheck.maxWidth = 36;
+            colCheck.flex = 28;
+            colCheck.width = 28;
+            if (grid.rendered && typeof colCheck.setWidth === 'function') {
+                colCheck.setWidth(28);
+            }
+            alterou = true;
+        }
 
         // Aplica nomes legiveis as colunas tecnicas ocultas
         var chavesOcultas = Object.keys(_AG_TITULOS_OCULTOS_MANUTENCAO);
@@ -6981,6 +7016,22 @@ function hookViewSelecaoDocumentosManutencaoDeDatas() {
                     if (Array.isArray(me.columns)) {
                         me.columns = transformarDefinicaoColunasManutencaoDatas(me.columns);
                         me._agColunasReorganizadas = true;
+                    }
+                    if (me.selModel) {
+                        me.selModel.headerWidth = 28;
+                        if (typeof me.selModel.getHeaderConfig === 'function' && !me.selModel._agHeaderCfgWrapped) {
+                            var origGetHeaderCfg = me.selModel.getHeaderConfig;
+                            me.selModel.getHeaderConfig = function() {
+                                var cfg = origGetHeaderCfg.apply(this, arguments);
+                                if (cfg && typeof cfg === 'object') {
+                                    cfg.width = 28;
+                                    cfg.minWidth = 26;
+                                    cfg.maxWidth = 36;
+                                }
+                                return cfg;
+                            };
+                            me.selModel._agHeaderCfgWrapped = true;
+                        }
                     }
                     return origCallParent.apply(me, arguments);
                 };
