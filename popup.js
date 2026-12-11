@@ -5,6 +5,14 @@ function isErpTab(tab) {
 }
 
 document.addEventListener('DOMContentLoaded', () => {
+    try {
+        const badgeVersion = document.getElementById('badgeVersion');
+        const manifest = chrome && chrome.runtime && typeof chrome.runtime.getManifest === 'function' ? chrome.runtime.getManifest() : null;
+        if (badgeVersion && manifest && manifest.version) {
+            badgeVersion.textContent = 'v' + manifest.version;
+        }
+    } catch (e) {}
+
     const toggle = document.getElementById('toggleLiberacao');
     const toggleBloquearAutoRefresh = document.getElementById('toggleBloquearAutoRefresh');
     const selectOrdenacao = document.getElementById('selectOrdenacao');
