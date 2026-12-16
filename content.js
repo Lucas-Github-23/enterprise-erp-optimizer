@@ -401,8 +401,8 @@ function limparElementosInjetadosDeOutrosGrids() {
 
         todosGrids.forEach(function(g) {
             if (!g || g.isDestroyed) return;
-            // Ignora o verdadeiro Grid de Produção e os Grids de Manutenção de Datas
-            if (isGridDeProducao(g) || isGridSelecaoManutencaoDatas(g) || isGridConfirmacaoManutencaoDatas(g)) return;
+            // Ignora o verdadeiro Grid de Produção e os Grids de Manutenção de Datas / Histórico
+            if (isGridDeProducao(g) || isGridSelecaoManutencaoDatas(g) || isGridConfirmacaoManutencaoDatas(g) || isGridHistoricoManutencaoDatas(g)) return;
 
             // 1. Limpa componentes indevidos da Toolbar Superior
             var topTb = g.down ? g.down('toolbar[dock="top"]') : null;
@@ -3360,6 +3360,1174 @@ function configurarGridSelecaoManutencaoDatas(grid) {
 }
 
 // --------------------------------------------------------------------------
+// 6.3.3 Histórico de Alterações de Datas - Ordenação Local e Linha do Tempo
+// --------------------------------------------------------------------------
+
+var AG_HIST_MODO_STORAGE_KEY = 'HIST_DATAS_MODO_VISUALIZACAO';
+var AG_HIST_PAGE_SIZE = 500;
+
+function isGridHistoricoManutencaoDatas(grid) {
+    if (!grid || grid.isDestroyed) return false;
+    try {
+        if (grid.itemId === 'listaDelogDoDocumentoSelecionado' || grid.itemid === 'listaDelogDoDocumentoSelecionado') return true;
+        if (grid.xtype === 'ListViewDeHistoricoDeManutencaoDatas') return true;
+        if (typeof grid.isXType === 'function' && grid.isXType('ListViewDeHistoricoDeManutencaoDatas')) return true;
+
+        var store = grid.getStore ? grid.getStore() : grid.store;
+        if (store) {
+            var modelName = (store.model && store.model.$className) ? String(store.model.$className) : '';
+            if (modelName.indexOf('ProjecaoDeLogDeItemDeMovimentacao') !== -1) return true;
+            var url = (store.proxy && store.proxy.url) ? String(store.proxy.url) : '';
+            if (url.indexOf('ListarLogDoDocumento') !== -1 || url.indexOf('HistoricoDeManutencaoDeDatas') !== -1) {
+                return true;
+            }
+        }
+    } catch (e) {}
+    return false;
+}
+
+function obterGridHistoricoManutencaoDatas() {
+    if (!window.Ext) return null;
+    try {
+        if (window.Ext.ComponentQuery) {
+            var encontrados = window.Ext.ComponentQuery.query('[itemid="listaDelogDoDocumentoSelecionado"], ListViewDeHistoricoDeManutencaoDatas') || [];
+            for (var i = 0; i < encontrados.length; i++) {
+                if (isGridHistoricoManutencaoDatas(encontrados[i])) return encontrados[i];
+            }
+        }
+        if (window.Ext.ComponentManager && window.Ext.ComponentManager.each) {
+            var achado = null;
+            window.Ext.ComponentManager.each(function(id, cmp) {
+                if (!achado && isGridHistoricoManutencaoDatas(cmp)) achado = cmp;
+            });
+            return achado;
+        }
+    } catch (e) {}
+    return null;
+}
+
+function classificarTipoDataHistorico(nomeColunaParaGrid, nomeColuna) {
+    var texto = String(nomeColunaParaGrid || nomeColuna || '')
+        .toLowerCase()
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '');
+    if (texto.indexOf('inicio') !== -1) return 'inicio';
+    if (texto.indexOf('termino') !== -1 || texto.indexOf('fim') !== -1) return 'termino';
+    return 'outro';
+}
+
+function extrairTimestampHistorico(valor) {
+    if (valor === null || valor === undefined || valor === '') return null;
+    if (valor instanceof Date) {
+        return isNaN(valor.getTime()) ? null : valor.getTime();
+    }
+    if (typeof valor === 'number') {
+        return isNaN(valor) ? null : valor;
+    }
+
+    var texto = String(valor).trim();
+    if (!texto) return null;
+
+    var matchMsDate = texto.match(/\/Date\((-?\d+)(?:[+-]\d{4})?\)\//);
+    if (matchMsDate) {
+        var ms = parseInt(matchMsDate[1], 10);
+        return isNaN(ms) ? null : ms;
+    }
+
+    var matchIso = texto.match(/^(\d{4})-(\d{2})-(\d{2})(?:[T\s](\d{2}):(\d{2})(?::(\d{2}))?)?/);
+    if (matchIso) {
+        var dtIso = new Date(
+            parseInt(matchIso[1], 10),
+            parseInt(matchIso[2], 10) - 1,
+            parseInt(matchIso[3], 10),
+            matchIso[4] ? parseInt(matchIso[4], 10) : 0,
+            matchIso[5] ? parseInt(matchIso[5], 10) : 0,
+            matchIso[6] ? parseInt(matchIso[6], 10) : 0
+        );
+        return isNaN(dtIso.getTime()) ? null : dtIso.getTime();
+    }
+
+    var matchBrHora = texto.match(/^(\d{1,2})\/(\d{1,2})\/(\d{2,4})(?:\s+(\d{1,2}):(\d{2})(?::(\d{2}))?)?/);
+    if (matchBrHora) {
+        var anoBr = parseInt(matchBrHora[3], 10);
+        if (anoBr < 100) anoBr += 2000;
+        var dtBr = new Date(
+            anoBr,
+            parseInt(matchBrHora[2], 10) - 1,
+            parseInt(matchBrHora[1], 10),
+            matchBrHora[4] ? parseInt(matchBrHora[4], 10) : 0,
+            matchBrHora[5] ? parseInt(matchBrHora[5], 10) : 0,
+            matchBrHora[6] ? parseInt(matchBrHora[6], 10) : 0
+        );
+        return isNaN(dtBr.getTime()) ? null : dtBr.getTime();
+    }
+
+    var dtFallback = converterDataBr(texto);
+    return dtFallback ? dtFallback.getTime() : null;
+}
+
+function formatarDataAlteracaoHistorico(valor, incluirHora) {
+    var ts = extrairTimestampHistorico(valor);
+    if (ts === null) return String(valor || '').trim();
+    var d = new Date(ts);
+    if (isNaN(d.getTime())) return String(valor || '').trim();
+
+    function pad2(n) { return n < 10 ? '0' + n : String(n); }
+    var dataFmt = pad2(d.getDate()) + '/' + pad2(d.getMonth() + 1) + '/' + d.getFullYear();
+    if (incluirHora && (d.getHours() !== 0 || d.getMinutes() !== 0)) {
+        return dataFmt + ' ' + pad2(d.getHours()) + ':' + pad2(d.getMinutes());
+    }
+    return dataFmt;
+}
+
+function calcularDeltaDiasHistorico(anteriorStr, atualStr) {
+    var dtAtual = converterDataBr(atualStr);
+    if (!dtAtual) return null;
+
+    var dtAnt = converterDataBr(anteriorStr);
+    if (!dtAnt) {
+        return { texto: 'Nova data', tipo: 'definido', dias: null };
+    }
+
+    var utcAtual = Date.UTC(dtAtual.getFullYear(), dtAtual.getMonth(), dtAtual.getDate());
+    var utcAnt = Date.UTC(dtAnt.getFullYear(), dtAnt.getMonth(), dtAnt.getDate());
+    var diffDias = Math.round((utcAtual - utcAnt) / 86400000);
+
+    if (diffDias > 0) {
+        return {
+            texto: '+' + diffDias + (diffDias === 1 ? ' dia' : ' dias'),
+            tipo: 'adiado',
+            dias: diffDias
+        };
+    }
+    if (diffDias < 0) {
+        return {
+            texto: diffDias + (diffDias === -1 ? ' dia' : ' dias'),
+            tipo: 'antecipado',
+            dias: diffDias
+        };
+    }
+    return { texto: 'Sem mudanca', tipo: 'igual', dias: 0 };
+}
+
+function obterNumeroItemOrdenacaoHistorico(item) {
+    var numRaw = obterCampoRegistroManutencao(item, 'NumeroDoItem');
+    var num = (numRaw !== null && numRaw !== undefined && numRaw !== '') ? Number(numRaw) : NaN;
+    var subRaw = obterCampoRegistroManutencao(item, 'NumeroDoSubItem');
+    var sub = (subRaw !== null && subRaw !== undefined && subRaw !== '') ? Number(subRaw) : NaN;
+
+    if (isNaN(num)) {
+        var strItem = String(obterCampoRegistroManutencao(item, 'NumeroItemESubitem') || '').trim();
+        if (strItem) {
+            var partes = strItem.split('.');
+            num = parseFloat(partes[0]);
+            if (isNaN(sub) && partes.length > 1) sub = parseFloat(partes[1]);
+        }
+    }
+    return {
+        num: isNaN(num) ? 0 : num,
+        sub: isNaN(sub) ? 0 : sub
+    };
+}
+
+function compararRegistrosHistoricoDatas(recA, recB, prop, direction) {
+    var mult = String(direction || 'ASC').toUpperCase() === 'DESC' ? -1 : 1;
+    var campo = prop || 'NumeroItemESubitem';
+    var cmp = 0;
+
+    function compararDesempate() {
+        var iA = obterNumeroItemOrdenacaoHistorico(recA);
+        var iB = obterNumeroItemOrdenacaoHistorico(recB);
+        if (iA.num !== iB.num) return iA.num - iB.num;
+        if (iA.sub !== iB.sub) return iA.sub - iB.sub;
+
+        var tsA = extrairTimestampHistorico(obterCampoRegistroManutencao(recA, 'DataAlteracao')) || 0;
+        var tsB = extrairTimestampHistorico(obterCampoRegistroManutencao(recB, 'DataAlteracao')) || 0;
+        if (tsA !== tsB) return tsB - tsA;
+
+        var idA = Number(obterCampoRegistroManutencao(recA, 'ID')) || 0;
+        var idB = Number(obterCampoRegistroManutencao(recB, 'ID')) || 0;
+        return idA - idB;
+    }
+
+    if (campo === 'NumeroItemESubitem' || campo === 'NumeroDoItem') {
+        var nA = obterNumeroItemOrdenacaoHistorico(recA);
+        var nB = obterNumeroItemOrdenacaoHistorico(recB);
+        cmp = nA.num - nB.num;
+        if (cmp === 0) cmp = nA.sub - nB.sub;
+        if (cmp !== 0) return cmp * mult;
+        return compararDesempate();
+    }
+
+    if (campo === '__CodProdutoHist' || campo === 'IDDoProduto' || campo === 'IdRefDoProduto') {
+        cmp = compararProdutoManutencaoDatas(recA, recB, 'codigo', direction);
+        return cmp !== 0 ? cmp : compararDesempate();
+    }
+
+    if (campo === 'Produto' || campo === 'NomeDoProduto') {
+        cmp = compararProdutoManutencaoDatas(recA, recB, 'descricao', direction);
+        return cmp !== 0 ? cmp : compararDesempate();
+    }
+
+    if (campo === 'DataAlteracao') {
+        var tAltA = extrairTimestampHistorico(obterCampoRegistroManutencao(recA, 'DataAlteracao'));
+        var tAltB = extrairTimestampHistorico(obterCampoRegistroManutencao(recB, 'DataAlteracao'));
+        if (tAltA === null && tAltB === null) return compararDesempate();
+        if (tAltA === null) return 1;
+        if (tAltB === null) return -1;
+        if (tAltA !== tAltB) return (tAltA - tAltB) * mult;
+        return compararDesempate();
+    }
+
+    if (campo === 'ValorAnteriorParaGrid' || campo === 'ValorAtualParaGrid' || campo === 'ValorAnterior' || campo === 'ValorAtual') {
+        var dA = converterDataBr(obterCampoRegistroManutencao(recA, campo));
+        var dB = converterDataBr(obterCampoRegistroManutencao(recB, campo));
+        var msA = dA ? dA.getTime() : null;
+        var msB = dB ? dB.getTime() : null;
+        if (msA === null && msB === null) return compararDesempate();
+        if (msA === null) return 1;
+        if (msB === null) return -1;
+        if (msA !== msB) return (msA - msB) * mult;
+        return compararDesempate();
+    }
+
+    var sA = String(obterCampoRegistroManutencao(recA, campo) || '').trim();
+    var sB = String(obterCampoRegistroManutencao(recB, campo) || '').trim();
+    if (!sA && !sB) return compararDesempate();
+    if (!sA) return 1;
+    if (!sB) return -1;
+    cmp = compararStringsNaturaisManutencao(sA, sB);
+    return cmp !== 0 ? cmp * mult : compararDesempate();
+}
+
+function construirLinhaDoTempoHistoricoDatas(registros, ordemRecentePrimeiro) {
+    var recentePrimeiro = ordemRecentePrimeiro !== false;
+    var gruposPorItem = {};
+    var ordemChaves = [];
+    var usuariosSet = {};
+
+    (registros || []).forEach(function(rec) {
+        if (!rec) return;
+        var infoNum = obterNumeroItemOrdenacaoHistorico(rec);
+        var itemLabelRaw = obterCampoRegistroManutencao(rec, 'NumeroItemESubitem');
+        var itemLabel = (itemLabelRaw !== null && itemLabelRaw !== undefined && String(itemLabelRaw).trim() !== '')
+            ? String(itemLabelRaw).trim()
+            : (infoNum.sub ? (infoNum.num + '.' + infoNum.sub) : String(infoNum.num || '-'));
+
+        var codInfo = extrairCodigoProdutoManutencao(rec);
+        var codExibicao = codInfo.cod + (codInfo.ref ? '.' + codInfo.ref : '');
+        var descricao = extrairDescricaoProdutoManutencao(rec) || String(obterCampoRegistroManutencao(rec, 'Produto') || '').trim();
+        var itemKey = infoNum.num + '|' + infoNum.sub + '|' + codExibicao + '|' + descricao;
+
+        if (!gruposPorItem[itemKey]) {
+            gruposPorItem[itemKey] = {
+                itemKey: itemKey,
+                numItem: infoNum.num,
+                subItem: infoNum.sub,
+                itemLabel: itemLabel,
+                codProduto: codExibicao,
+                descricao: descricao,
+                eventosRaw: [],
+                passos: [],
+                totalAlteracoes: 0,
+                inicioAtual: '',
+                terminoAtual: '',
+                ultimaDataTs: 0,
+                ultimaDataLabel: '',
+                usuarios: {}
+            };
+            ordemChaves.push(itemKey);
+        }
+
+        var dataAltRaw = obterCampoRegistroManutencao(rec, 'DataAlteracao');
+        var dataAltTs = extrairTimestampHistorico(dataAltRaw) || 0;
+        var dataAltDia = formatarDataAlteracaoHistorico(dataAltRaw, false);
+        var dataAltLabel = formatarDataAlteracaoHistorico(dataAltRaw, true);
+        var nomeColuna = String(obterCampoRegistroManutencao(rec, 'NomeDaColunaParaGrid') || obterCampoRegistroManutencao(rec, 'NomeDaColuna') || '').trim();
+        var tipoColuna = classificarTipoDataHistorico(nomeColuna, obterCampoRegistroManutencao(rec, 'NomeDaColuna'));
+        var valorAnterior = String(obterCampoRegistroManutencao(rec, 'ValorAnteriorParaGrid') || '').trim();
+        var valorAtual = String(obterCampoRegistroManutencao(rec, 'ValorAtualParaGrid') || '').trim();
+        var motivo = String(obterCampoRegistroManutencao(rec, 'Motivo') || '').trim();
+        var usuario = String(obterCampoRegistroManutencao(rec, 'CodigoDoUsuario') || '').trim();
+        var observacao = String(obterCampoRegistroManutencao(rec, 'Observacao') || '').trim();
+        var idReg = Number(obterCampoRegistroManutencao(rec, 'ID')) || 0;
+
+        if (usuario) {
+            usuariosSet[usuario] = true;
+            gruposPorItem[itemKey].usuarios[usuario] = true;
+        }
+
+        gruposPorItem[itemKey].eventosRaw.push({
+            id: idReg,
+            dataAltTs: dataAltTs,
+            dataAltDia: dataAltDia,
+            dataAltLabel: dataAltLabel,
+            nomeColuna: nomeColuna || 'Data',
+            tipoColuna: tipoColuna,
+            valorAnterior: valorAnterior,
+            valorAtual: valorAtual,
+            delta: calcularDeltaDiasHistorico(valorAnterior, valorAtual),
+            motivo: motivo,
+            usuario: usuario,
+            observacao: observacao
+        });
+    });
+
+    var itens = ordemChaves.map(function(k) { return gruposPorItem[k]; });
+    itens.sort(function(a, b) {
+        if (a.numItem !== b.numItem) return a.numItem - b.numItem;
+        if (a.subItem !== b.subItem) return a.subItem - b.subItem;
+        return compararStringsNaturaisManutencao(a.codProduto || a.descricao, b.codProduto || b.descricao);
+    });
+
+    var totalPassosGlobal = 0;
+    var totalRegistrosGlobal = 0;
+
+    itens.forEach(function(item) {
+        item.eventosRaw.sort(function(a, b) {
+            if (a.dataAltTs !== b.dataAltTs) return a.dataAltTs - b.dataAltTs;
+            return a.id - b.id;
+        });
+
+        var passosCrono = [];
+        var passoAtual = null;
+
+        item.eventosRaw.forEach(function(ev) {
+            totalRegistrosGlobal++;
+            item.totalAlteracoes++;
+            if (ev.tipoColuna === 'inicio' && ev.valorAtual) item.inicioAtual = ev.valorAtual;
+            if (ev.tipoColuna === 'termino' && ev.valorAtual) item.terminoAtual = ev.valorAtual;
+            if (ev.dataAltTs >= item.ultimaDataTs) {
+                item.ultimaDataTs = ev.dataAltTs;
+                item.ultimaDataLabel = ev.dataAltLabel;
+            }
+
+            var podeParear = Boolean(
+                passoAtual &&
+                (ev.tipoColuna === 'inicio' || ev.tipoColuna === 'termino') &&
+                !passoAtual.tiposUsados[ev.tipoColuna] &&
+                passoAtual.dataAltDia === ev.dataAltDia &&
+                passoAtual.dataAltLabel === ev.dataAltLabel &&
+                passoAtual.usuario === ev.usuario &&
+                passoAtual.motivo === ev.motivo &&
+                passoAtual.observacao === ev.observacao
+            );
+
+            if (podeParear) {
+                passoAtual.alteracoes.push(ev);
+                passoAtual.tiposUsados[ev.tipoColuna] = true;
+            } else {
+                passoAtual = {
+                    dataAltTs: ev.dataAltTs,
+                    dataAltDia: ev.dataAltDia,
+                    dataAltLabel: ev.dataAltLabel,
+                    usuario: ev.usuario,
+                    motivo: ev.motivo,
+                    observacao: ev.observacao,
+                    alteracoes: [ev],
+                    tiposUsados: {}
+                };
+                if (ev.tipoColuna !== 'outro') {
+                    passoAtual.tiposUsados[ev.tipoColuna] = true;
+                }
+                passosCrono.push(passoAtual);
+            }
+        });
+
+        var ordemTipo = { inicio: 1, termino: 2, outro: 3 };
+        passosCrono.forEach(function(p) {
+            p.alteracoes.sort(function(a, b) {
+                return (ordemTipo[a.tipoColuna] || 3) - (ordemTipo[b.tipoColuna] || 3);
+            });
+        });
+
+        item.passos = recentePrimeiro ? passosCrono.slice().reverse() : passosCrono;
+        item.usuariosLista = Object.keys(item.usuarios).sort(compararStringsNaturaisManutencao);
+        totalPassosGlobal += item.passos.length;
+    });
+
+    return {
+        itens: itens,
+        usuariosDisponiveis: Object.keys(usuariosSet).sort(compararStringsNaturaisManutencao),
+        totalItens: itens.length,
+        totalPassos: totalPassosGlobal,
+        totalRegistros: totalRegistrosGlobal
+    };
+}
+
+function transformarDefinicaoColunasHistoricoDatas(colunasOriginais) {
+    if (!Array.isArray(colunasOriginais)) return colunasOriginais;
+    var jaTemCodProduto = colunasOriginais.some(function(col) {
+        return col && (col.dataIndex === '__CodProdutoHist' || col.header === 'Cód. Produto');
+    });
+
+    var larguraPorDataIndex = {
+        NumeroItemESubitem: 55,
+        DataAlteracao: 95,
+        NomeDaColunaParaGrid: 165,
+        ValorAnteriorParaGrid: 95,
+        ValorAtualParaGrid: 95,
+        Motivo: 155,
+        CodigoDoUsuario: 95,
+        Observacao: 140
+    };
+
+    var novasColunas = [];
+    colunasOriginais.forEach(function(col) {
+        if (!col) return;
+        var clone = Object.assign({}, col);
+        var di = clone.dataIndex;
+
+        if (!clone.hidden) {
+            clone.sortable = true;
+        }
+        if (larguraPorDataIndex[di]) {
+            clone.width = larguraPorDataIndex[di];
+        }
+        if (di === 'NumeroItemESubitem') {
+            clone.align = 'center';
+        }
+        if (di === 'Produto') {
+            if (!jaTemCodProduto) {
+                novasColunas.push({
+                    header: 'Cód. Produto',
+                    text: 'Cód. Produto',
+                    dataIndex: '__CodProdutoHist',
+                    width: 115,
+                    sortable: true,
+                    renderer: renderizarCodigoProdutoManutencao
+                });
+            }
+            delete clone.width;
+            clone.flex = 1;
+            clone.minWidth = 220;
+            clone.renderer = renderizarNomeProdutoSemCodigo;
+        }
+        if (di === 'Observacao') {
+            delete clone.width;
+            clone.flex = 0.65;
+            clone.minWidth = 120;
+        }
+
+        novasColunas.push(clone);
+    });
+
+    return novasColunas;
+}
+
+function obterColunaHistoricoPorDataIndex(grid, prop) {
+    if (!grid || !prop) return null;
+    try {
+        var cols = (grid.headerCt && typeof grid.headerCt.getGridColumns === 'function')
+            ? grid.headerCt.getGridColumns()
+            : (grid.columns || []);
+        for (var i = 0; i < cols.length; i++) {
+            if (cols[i] && cols[i].dataIndex === prop) return cols[i];
+        }
+    } catch (e) {}
+    return null;
+}
+
+function ordenarStoreHistoricoLocal(grid, prop, direction) {
+    if (!grid || grid.isDestroyed) return false;
+    var store = grid.getStore ? grid.getStore() : null;
+    if (!store || !store.data || typeof store.data.sortBy !== 'function') return false;
+
+    var dir = String(direction || 'ASC').toUpperCase() === 'DESC' ? 'DESC' : 'ASC';
+    store.remoteSort = false;
+
+    var cmpFn = function(r1, r2) {
+        return compararRegistrosHistoricoDatas(r1, r2, prop, dir);
+    };
+
+    try {
+        if (store.sorters && typeof store.sorters.clear === 'function' && typeof store.decodeSorters === 'function') {
+            store.sorters.clear();
+            store.sorters.addAll(store.decodeSorters([{ property: prop, direction: dir }]));
+        }
+    } catch (e) {}
+
+    if (store.snapshot && typeof store.snapshot.sortBy === 'function') {
+        store.snapshot.sortBy(cmpFn);
+    }
+    store.data.sortBy(cmpFn);
+
+    store.fireEvent('datachanged', store);
+    store.fireEvent('refresh', store);
+
+    try {
+        var cols = (grid.headerCt && typeof grid.headerCt.getGridColumns === 'function')
+            ? grid.headerCt.getGridColumns()
+            : (grid.columns || []);
+        cols.forEach(function(col) {
+            if (!col || typeof col.setSortState !== 'function') return;
+            if (col.dataIndex === prop) {
+                col.setSortState(dir, false, true);
+            } else if (col.sortState) {
+                col.setSortState(null, true, true);
+            }
+        });
+    } catch (e) {}
+    return true;
+}
+
+function configurarOrdenacaoGridHistoricoDatas(grid) {
+    if (!grid || grid.isDestroyed) return;
+    var store = grid.getStore ? grid.getStore() : null;
+    if (!store) return;
+
+    store.remoteSort = false;
+    store.pageSize = AG_HIST_PAGE_SIZE;
+    if (store.proxy) {
+        store.proxy.extraParams = store.proxy.extraParams || {};
+        store.proxy.extraParams.limit = AG_HIST_PAGE_SIZE;
+    }
+
+    if (store._agHistSortHooked) return;
+    var origSort = store.sort;
+    if (typeof origSort !== 'function') return;
+
+    store.sort = function(sorters, direction) {
+        var prop = null;
+        var dir = 'ASC';
+
+        if (typeof sorters === 'string') {
+            prop = sorters;
+            dir = direction || 'ASC';
+        } else if (Array.isArray(sorters) && sorters.length > 0 && sorters[0]) {
+            prop = sorters[0].property;
+            dir = sorters[0].direction || direction || 'ASC';
+        } else if (sorters && typeof sorters === 'object') {
+            prop = sorters.property;
+            dir = sorters.direction || direction || 'ASC';
+        }
+
+        if (!prop && this.sorters && this.sorters.first && this.sorters.first()) {
+            var primeiro = this.sorters.first();
+            prop = primeiro.property;
+            dir = primeiro.direction || 'ASC';
+        }
+
+        this.remoteSort = false;
+        var gridAtual = (!grid.isDestroyed ? grid : null) || obterGridHistoricoManutencaoDatas();
+        if (gridAtual && prop) {
+            if (ordenarStoreHistoricoLocal(gridAtual, prop, dir)) {
+                return;
+            }
+        }
+        return origSort.apply(this, arguments);
+    };
+    store._agHistSortHooked = true;
+}
+
+function atualizarContadorTabelaHistorico(grid) {
+    if (!grid || grid.isDestroyed) return;
+    var tb = grid.down ? grid.down('#tbFiltroHistoricoLocal') : null;
+    if (!tb) return;
+    var lbl = tb.down ? tb.down('#lblQtdRegistrosHistoricoTabela') : null;
+    var store = grid.getStore ? grid.getStore() : null;
+    if (!lbl || !store) return;
+
+    var visiveis = typeof store.getCount === 'function' ? store.getCount() : 0;
+    var total = store.snapshot ? store.snapshot.getCount() : visiveis;
+    var txt = visiveis === total
+        ? (total + (total === 1 ? ' registro' : ' registros'))
+        : (visiveis + ' de ' + total + ' registros');
+    if (typeof lbl.setText === 'function') lbl.setText(txt);
+}
+
+function aplicarFiltroLocalTabelaHistorico(grid, termo) {
+    if (!grid || grid.isDestroyed) return;
+    var store = grid.getStore ? grid.getStore() : null;
+    if (!store) return;
+
+    var limpo = String(termo || '').trim().toLowerCase();
+    try {
+        if (typeof store.clearFilter === 'function') {
+            store.clearFilter(true);
+        }
+        if (limpo && typeof store.filterBy === 'function') {
+            store.filterBy(function(rec) {
+                var codInfo = extrairCodigoProdutoManutencao(rec);
+                var campos = [
+                    obterCampoRegistroManutencao(rec, 'NumeroItemESubitem'),
+                    codInfo.cod,
+                    codInfo.ref,
+                    obterCampoRegistroManutencao(rec, 'Produto'),
+                    formatarDataAlteracaoHistorico(obterCampoRegistroManutencao(rec, 'DataAlteracao'), true),
+                    obterCampoRegistroManutencao(rec, 'NomeDaColunaParaGrid'),
+                    obterCampoRegistroManutencao(rec, 'ValorAnteriorParaGrid'),
+                    obterCampoRegistroManutencao(rec, 'ValorAtualParaGrid'),
+                    obterCampoRegistroManutencao(rec, 'Motivo'),
+                    obterCampoRegistroManutencao(rec, 'CodigoDoUsuario'),
+                    obterCampoRegistroManutencao(rec, 'Observacao')
+                ];
+                return campos.join(' ').toLowerCase().indexOf(limpo) !== -1;
+            });
+        } else if (typeof store.fireEvent === 'function') {
+            store.fireEvent('datachanged', store);
+            store.fireEvent('refresh', store);
+        }
+    } catch (e) {}
+
+    atualizarContadorTabelaHistorico(grid);
+}
+
+function obterModoVisualizacaoHistoricoDatas() {
+    try {
+        var salvo = localStorage.getItem(AG_HIST_MODO_STORAGE_KEY);
+        if (salvo === 'tabela' || salvo === 'timeline') return salvo;
+    } catch (e) {}
+    return 'timeline';
+}
+
+function salvarModoVisualizacaoHistoricoDatas(modo) {
+    try {
+        localStorage.setItem(AG_HIST_MODO_STORAGE_KEY, modo === 'tabela' ? 'tabela' : 'timeline');
+    } catch (e) {}
+}
+
+function gerarHtmlCardsTimelineHistorico(modelo, filtros, collapsedMap) {
+    var busca = String((filtros && filtros.busca) || '').trim().toLowerCase();
+    var filtroItem = String((filtros && filtros.itemKey) || '').trim();
+    var filtroUsuario = String((filtros && filtros.usuario) || '').trim();
+
+    var itensFiltrados = (modelo.itens || []).filter(function(item) {
+        if (filtroItem && item.itemKey !== filtroItem) return false;
+        if (filtroUsuario && !item.usuarios[filtroUsuario]) return false;
+        if (!busca) return true;
+
+        var textoItem = [item.itemLabel, item.codProduto, item.descricao, item.inicioAtual, item.terminoAtual].join(' ').toLowerCase();
+        if (textoItem.indexOf(busca) !== -1) return true;
+
+        return (item.passos || []).some(function(p) {
+            var textoPasso = [p.dataAltLabel, p.usuario, p.motivo, p.observacao].join(' ').toLowerCase();
+            if (textoPasso.indexOf(busca) !== -1) return true;
+            return (p.alteracoes || []).some(function(alt) {
+                return [alt.nomeColuna, alt.valorAnterior, alt.valorAtual].join(' ').toLowerCase().indexOf(busca) !== -1;
+            });
+        });
+    });
+
+    if (itensFiltrados.length === 0) {
+        var msgVazia = (modelo.totalItens === 0)
+            ? 'Nenhuma alteracao de data registrada para este documento.'
+            : 'Nenhum item encontrado com os filtros aplicados na linha do tempo.';
+        return {
+            html: '<div class="ag-hist-tl-empty">' + htmlEncodeSeguro(msgVazia) + '</div>',
+            statsText: '0 itens exibidos'
+        };
+    }
+
+    var passosExibidos = 0;
+    var htmlPartes = [];
+
+    itensFiltrados.forEach(function(item) {
+        passosExibidos += item.passos.length;
+        var recolhido = Boolean(collapsedMap && collapsedMap[item.itemKey]);
+        var datasAtuais = [];
+        if (item.inicioAtual) datasAtuais.push('Inicio: ' + item.inicioAtual);
+        if (item.terminoAtual) datasAtuais.push('Termino: ' + item.terminoAtual);
+        var resumoDatas = datasAtuais.length > 0 ? datasAtuais.join(' | ') : 'Sem data atual';
+
+        htmlPartes.push('<div class="ag-hist-item-card" data-item-key="' + htmlEncodeSeguro(item.itemKey) + '">');
+        htmlPartes.push('<div class="ag-hist-item-header" title="Clique para expandir ou recolher o historico deste item">');
+        htmlPartes.push('<div class="ag-hist-item-title-wrap">');
+        htmlPartes.push('<span class="ag-hist-item-toggle">' + (recolhido ? '+' : '-') + '</span>');
+        htmlPartes.push('<span class="ag-hist-badge-item">Item ' + htmlEncodeSeguro(item.itemLabel) + '</span>');
+        if (item.codProduto) {
+            htmlPartes.push('<span class="ag-hist-badge-cod">' + htmlEncodeSeguro(item.codProduto) + '</span>');
+        }
+        htmlPartes.push('<span class="ag-hist-item-desc" title="' + htmlEncodeSeguro(item.descricao) + '">' + htmlEncodeSeguro(item.descricao || 'Produto sem descricao') + '</span>');
+        htmlPartes.push('</div>');
+        htmlPartes.push('<div class="ag-hist-item-meta">');
+        htmlPartes.push('<span class="ag-hist-pill-atual">' + htmlEncodeSeguro(resumoDatas) + '</span>');
+        htmlPartes.push('<span class="ag-hist-pill-qtd">' + item.passos.length + (item.passos.length === 1 ? ' etapa' : ' etapas') + ' / ' + item.totalAlteracoes + ' reg.</span>');
+        htmlPartes.push('</div>');
+        htmlPartes.push('</div>');
+
+        if (!recolhido) {
+            htmlPartes.push('<div class="ag-hist-steps-wrap">');
+            item.passos.forEach(function(passo) {
+                htmlPartes.push('<div class="ag-hist-step">');
+                htmlPartes.push('<div class="ag-hist-step-dot"></div>');
+                htmlPartes.push('<div class="ag-hist-step-head">');
+                htmlPartes.push('<span class="ag-hist-step-date">' + htmlEncodeSeguro(passo.dataAltLabel || '-') + '</span>');
+                if (passo.usuario) {
+                    htmlPartes.push('<span class="ag-hist-step-user">' + htmlEncodeSeguro(passo.usuario) + '</span>');
+                }
+                if (passo.motivo) {
+                    htmlPartes.push('<span class="ag-hist-step-motivo">' + htmlEncodeSeguro(passo.motivo) + '</span>');
+                }
+                htmlPartes.push('</div>');
+                htmlPartes.push('<div class="ag-hist-step-body">');
+
+                passo.alteracoes.forEach(function(alt) {
+                    htmlPartes.push('<div class="ag-hist-diff-row">');
+                    htmlPartes.push('<span class="ag-hist-diff-label">' + htmlEncodeSeguro(alt.nomeColuna) + ':</span>');
+                    if (alt.valorAnterior) {
+                        htmlPartes.push('<span class="ag-hist-val-old">' + htmlEncodeSeguro(alt.valorAnterior) + '</span>');
+                    } else {
+                        htmlPartes.push('<span class="ag-hist-val-vazio">Sem data anterior</span>');
+                    }
+                    htmlPartes.push('<span class="ag-hist-arrow">&rarr;</span>');
+                    htmlPartes.push('<span class="ag-hist-val-new">' + htmlEncodeSeguro(alt.valorAtual || '-') + '</span>');
+                    if (alt.delta && alt.delta.texto) {
+                        htmlPartes.push('<span class="ag-hist-delta ag-hist-delta-' + htmlEncodeSeguro(alt.delta.tipo) + '">' + htmlEncodeSeguro(alt.delta.texto) + '</span>');
+                    }
+                    htmlPartes.push('</div>');
+                });
+
+                if (passo.observacao) {
+                    htmlPartes.push('<div class="ag-hist-step-obs"><strong>Obs.:</strong> ' + htmlEncodeSeguro(passo.observacao) + '</div>');
+                }
+                htmlPartes.push('</div>');
+                htmlPartes.push('</div>');
+            });
+            htmlPartes.push('</div>');
+        }
+        htmlPartes.push('</div>');
+    });
+
+    return {
+        html: htmlPartes.join(''),
+        statsText: itensFiltrados.length + ' de ' + modelo.totalItens + ' itens | ' + passosExibidos + ' etapas'
+    };
+}
+
+function configurarPainelLinhaDoTempoHistorico(grid) {
+    if (!grid || grid.isDestroyed) return;
+    var tab = grid.up ? grid.up('[itemid="tabHistoricoDoDocumento"]') : null;
+    if (!tab || tab.isDestroyed) return;
+
+    var wrapperPanel = grid.up ? grid.up() : null;
+    if (!wrapperPanel || wrapperPanel.isDestroyed) return;
+
+    var docField = tab.down ? tab.down('[itemid="txtNumeroCompletoDocumento"]') : null;
+    var headerBox = (docField && docField.ownerCt) ? docField.ownerCt : (tab.down ? tab.down('[itemid="alteracoesNoDocumentoSelecionado"]') : null);
+    if (!headerBox || headerBox.isDestroyed) return;
+
+    // 1. Painel da Timeline inserido na aba (layout anchor) fora do panelGMF (layout fit)
+    var painelTimeline = tab.down ? tab.down('#painelLinhaDoTempoHistorico') : null;
+    if (!painelTimeline) {
+        painelTimeline = Ext.create('Ext.Component', {
+            itemId: 'painelLinhaDoTempoHistorico',
+            anchor: '100%',
+            hidden: true,
+            autoEl: {
+                tag: 'div',
+                cls: 'ag-hist-timeline-root',
+                html: [
+                    '<div class="ag-hist-tl-toolbar">',
+                    '  <div class="ag-hist-tl-filter-group">',
+                    '    <label for="txtFiltroTimelineHist">Buscar:</label>',
+                    '    <input type="text" id="txtFiltroTimelineHist" class="ag-hist-tl-input" placeholder="Item, codigo, produto, motivo, data..." />',
+                    '  </div>',
+                    '  <div class="ag-hist-tl-filter-group">',
+                    '    <label for="selItemTimelineHist">Item:</label>',
+                    '    <select id="selItemTimelineHist" class="ag-hist-tl-select"><option value="">Todos os itens</option></select>',
+                    '  </div>',
+                    '  <div class="ag-hist-tl-filter-group">',
+                    '    <label for="selUsuarioTimelineHist">Usuario:</label>',
+                    '    <select id="selUsuarioTimelineHist" class="ag-hist-tl-select"><option value="">Todos</option></select>',
+                    '  </div>',
+                    '  <button type="button" id="btnOrdemTimelineHist" class="ag-hist-tl-btn" data-ordem="recente">Ordem: Mais recentes primeiro</button>',
+                    '  <button type="button" id="btnExpandirTudoTimelineHist" class="ag-hist-tl-btn">Expandir tudo</button>',
+                    '  <button type="button" id="btnRecolherTudoTimelineHist" class="ag-hist-tl-btn">Recolher tudo</button>',
+                    '  <span id="lblStatsTimelineHist" class="ag-hist-tl-stats">0 itens</span>',
+                    '</div>',
+                    '<div id="wrapCardsTimelineHist" class="ag-hist-tl-scroll"></div>'
+                ].join('')
+            }
+        });
+        var idxWrap = (tab.items && typeof tab.items.indexOf === 'function') ? tab.items.indexOf(wrapperPanel) : -1;
+        tab.insert(idxWrap >= 0 ? idxWrap : tab.items.getCount(), painelTimeline);
+    }
+
+    var state = painelTimeline._agTimelineState;
+    if (!state) {
+        state = {
+            busca: '',
+            itemKey: '',
+            usuario: '',
+            ordemRecentePrimeiro: true,
+            collapsedMap: {},
+            ultimoModelo: { itens: [], usuariosDisponiveis: [], totalItens: 0, totalPassos: 0, totalRegistros: 0 }
+        };
+        painelTimeline._agTimelineState = state;
+    }
+
+    function obterRegistrosCompletosStore() {
+        var st = grid.getStore ? grid.getStore() : null;
+        if (!st) return [];
+        if (st.snapshot && st.snapshot.items) return st.snapshot.items;
+        if (st.data && st.data.items) return st.data.items;
+        if (typeof st.getRange === 'function') return st.getRange();
+        return [];
+    }
+
+    function atualizarOpcoesSelects(modelo) {
+        if (!painelTimeline.rendered || !painelTimeline.getEl()) return;
+        var rootDom = painelTimeline.getEl().dom;
+        var selItem = rootDom.querySelector('#selItemTimelineHist');
+        var selUser = rootDom.querySelector('#selUsuarioTimelineHist');
+        if (selItem) {
+            var itemAtualExiste = !state.itemKey;
+            var optsItem = ['<option value="">Todos os itens (' + modelo.totalItens + ')</option>'];
+            modelo.itens.forEach(function(it) {
+                if (it.itemKey === state.itemKey) itemAtualExiste = true;
+                var label = 'Item ' + it.itemLabel + (it.codProduto ? ' - ' + it.codProduto : '') + (it.descricao ? ' - ' + it.descricao : '');
+                if (label.length > 68) label = label.substring(0, 65) + '...';
+                optsItem.push('<option value="' + htmlEncodeSeguro(it.itemKey) + '">' + htmlEncodeSeguro(label) + '</option>');
+            });
+            if (!itemAtualExiste) state.itemKey = '';
+            selItem.innerHTML = optsItem.join('');
+            selItem.value = state.itemKey;
+        }
+        if (selUser) {
+            var userAtualExiste = !state.usuario;
+            var optsUser = ['<option value="">Todos</option>'];
+            modelo.usuariosDisponiveis.forEach(function(u) {
+                if (u === state.usuario) userAtualExiste = true;
+                optsUser.push('<option value="' + htmlEncodeSeguro(u) + '">' + htmlEncodeSeguro(u) + '</option>');
+            });
+            if (!userAtualExiste) state.usuario = '';
+            selUser.innerHTML = optsUser.join('');
+            selUser.value = state.usuario;
+        }
+    }
+
+    function renderizarCardsApenas() {
+        if (!painelTimeline.rendered || !painelTimeline.getEl()) return;
+        var rootDom = painelTimeline.getEl().dom;
+        var wrap = rootDom.querySelector('#wrapCardsTimelineHist');
+        var lblStats = rootDom.querySelector('#lblStatsTimelineHist');
+        if (!wrap) return;
+
+        var res = gerarHtmlCardsTimelineHistorico(state.ultimoModelo, state, state.collapsedMap);
+        wrap.innerHTML = res.html;
+        if (lblStats) lblStats.textContent = res.statsText;
+    }
+
+    function atualizarDadosTimeline(repopularSelects) {
+        var registros = obterRegistrosCompletosStore();
+        state.ultimoModelo = construirLinhaDoTempoHistoricoDatas(registros, state.ordemRecentePrimeiro);
+        if (repopularSelects !== false) {
+            atualizarOpcoesSelects(state.ultimoModelo);
+        }
+        renderizarCardsApenas();
+    }
+
+    painelTimeline._agAtualizarTimeline = atualizarDadosTimeline;
+
+    function vincularEventosDomTimeline() {
+        if (!painelTimeline.rendered || !painelTimeline.getEl()) return;
+        var rootDom = painelTimeline.getEl().dom;
+        if (rootDom._agHistTimelineEventsBound) return;
+
+        rootDom.addEventListener('input', function(e) {
+            if (e.target && e.target.id === 'txtFiltroTimelineHist') {
+                state.busca = e.target.value || '';
+                renderizarCardsApenas();
+            }
+        });
+
+        rootDom.addEventListener('change', function(e) {
+            if (!e.target) return;
+            if (e.target.id === 'selItemTimelineHist') {
+                state.itemKey = e.target.value || '';
+                renderizarCardsApenas();
+            } else if (e.target.id === 'selUsuarioTimelineHist') {
+                state.usuario = e.target.value || '';
+                renderizarCardsApenas();
+            }
+        });
+
+        rootDom.addEventListener('click', function(e) {
+            var target = e.target;
+            if (!target) return;
+
+            if (target.id === 'btnOrdemTimelineHist') {
+                state.ordemRecentePrimeiro = !state.ordemRecentePrimeiro;
+                target.textContent = state.ordemRecentePrimeiro
+                    ? 'Ordem: Mais recentes primeiro'
+                    : 'Ordem: Cronologica (antiga primeiro)';
+                atualizarDadosTimeline(false);
+                return;
+            }
+            if (target.id === 'btnExpandirTudoTimelineHist') {
+                state.collapsedMap = {};
+                renderizarCardsApenas();
+                return;
+            }
+            if (target.id === 'btnRecolherTudoTimelineHist') {
+                (state.ultimoModelo.itens || []).forEach(function(it) {
+                    state.collapsedMap[it.itemKey] = true;
+                });
+                renderizarCardsApenas();
+                return;
+            }
+
+            var header = target.closest ? target.closest('.ag-hist-item-header') : null;
+            if (header) {
+                var card = header.closest('.ag-hist-item-card');
+                var k = card ? card.getAttribute('data-item-key') : '';
+                if (k) {
+                    state.collapsedMap[k] = !state.collapsedMap[k];
+                    renderizarCardsApenas();
+                }
+            }
+        });
+
+        rootDom._agHistTimelineEventsBound = true;
+    }
+
+    if (painelTimeline.rendered) {
+        vincularEventosDomTimeline();
+    } else if (!painelTimeline._agRenderHooked) {
+        painelTimeline.on('afterrender', function() {
+            vincularEventosDomTimeline();
+            atualizarDadosTimeline(true);
+        });
+        painelTimeline._agRenderHooked = true;
+    }
+
+    function sincronizarDimensoesHistorico() {
+        if (tab.isDestroyed || wrapperPanel.isDestroyed) return;
+        try {
+            var tabPanel = tab.up ? tab.up('tabpanel') : null;
+            var editView = tab.up ? (tab.up('EditViewDeHistoricoDeManutencaoDeDatas') || (tabPanel && tabPanel.up ? tabPanel.up() : null)) : null;
+            var fieldset = tab.down ? tab.down('[itemid="alteracoesNoDocumentoSelecionado"]') : null;
+            var fsH = (fieldset && fieldset.getHeight && fieldset.getHeight() > 0) ? fieldset.getHeight() : 62;
+
+            var tabW = tab.getWidth ? tab.getWidth() : 0;
+            var tabH = tab.getHeight ? tab.getHeight() : 0;
+            var editW = (editView && editView.getWidth) ? editView.getWidth() : 0;
+            var editH = (editView && editView.getHeight) ? editView.getHeight() : 0;
+
+            var w = tabW > 100 ? (tabW - 24) : (editW > 100 ? (editW - 45) : (wrapperPanel.getWidth ? wrapperPanel.getWidth() : 0));
+            var h = tabH > 120 ? Math.max(280, tabH - fsH - 22) : (editH > 150 ? Math.max(280, editH - fsH - 65) : (wrapperPanel.getHeight ? wrapperPanel.getHeight() : 0));
+
+            if (w > 100 && h > 150) {
+                if (painelTimeline.isVisible && painelTimeline.isVisible()) {
+                    if (painelTimeline.setSize) painelTimeline.setSize(w, h);
+                }
+                if (wrapperPanel.isVisible && wrapperPanel.isVisible()) {
+                    if (wrapperPanel.setSize) wrapperPanel.setSize(w, h);
+                    if (grid.setSize) grid.setSize(w, h);
+                }
+            }
+        } catch (e) {}
+    }
+
+    if (!tab._agHistResizeHooked) {
+        tab.on('resize', function() {
+            setTimeout(sincronizarDimensoesHistorico, 15);
+        });
+        tab.on('activate', function() {
+            setTimeout(sincronizarDimensoesHistorico, 30);
+        });
+        tab._agHistResizeHooked = true;
+    }
+
+    var tabPanelPai = tab.up ? tab.up('tabpanel') : null;
+    var editViewPai = tab.up ? (tab.up('EditViewDeHistoricoDeManutencaoDeDatas') || (tabPanelPai && tabPanelPai.up ? tabPanelPai.up() : null)) : null;
+    if (editViewPai && !editViewPai._agHistEditResizeHooked) {
+        editViewPai.on('resize', function() {
+            setTimeout(sincronizarDimensoesHistorico, 30);
+        });
+        editViewPai._agHistEditResizeHooked = true;
+    }
+
+    // 2. Botoes de alternancia entre Linha do Tempo e Tabela Completa no cabecalho
+    var btnTimeline = headerBox.down ? headerBox.down('#btnModoLinhaDoTempoHistorico') : null;
+    var btnTabela = headerBox.down ? headerBox.down('#btnModoTabelaHistorico') : null;
+
+    function aplicarModoHistorico(modo) {
+        var modoEfetivo = modo === 'tabela' ? 'tabela' : 'timeline';
+        salvarModoVisualizacaoHistoricoDatas(modoEfetivo);
+
+        var bTl = headerBox.down ? headerBox.down('#btnModoLinhaDoTempoHistorico') : btnTimeline;
+        var bTb = headerBox.down ? headerBox.down('#btnModoTabelaHistorico') : btnTabela;
+
+        if (bTl && bTb) {
+            if (modoEfetivo === 'timeline') {
+                bTl.addCls('ag-hist-mode-btn-active');
+                bTb.removeCls('ag-hist-mode-btn-active');
+            } else {
+                bTb.addCls('ag-hist-mode-btn-active');
+                bTl.removeCls('ag-hist-mode-btn-active');
+            }
+        }
+
+        if (modoEfetivo === 'timeline') {
+            wrapperPanel.hide();
+            painelTimeline.show();
+            vincularEventosDomTimeline();
+            atualizarDadosTimeline(true);
+        } else {
+            painelTimeline.hide();
+            wrapperPanel.show();
+            if (wrapperPanel.updateLayout) wrapperPanel.updateLayout();
+            if (grid.doLayout) grid.doLayout();
+            var view = grid.getView ? grid.getView() : null;
+            if (view && view.refresh) view.refresh();
+        }
+        sincronizarDimensoesHistorico();
+    }
+
+    if (!btnTimeline) {
+        btnTimeline = Ext.create('Ext.button.Button', {
+            itemId: 'btnModoLinhaDoTempoHistorico',
+            text: 'Linha do Tempo',
+            tooltip: 'Visualizacao agrupada por item em linha do tempo cronologica',
+            cls: 'ag-btn-extjs',
+            margin: '0 6 0 12',
+            handler: function() {
+                aplicarModoHistorico('timeline');
+            }
+        });
+        btnTabela = Ext.create('Ext.button.Button', {
+            itemId: 'btnModoTabelaHistorico',
+            text: 'Tabela Completa',
+            tooltip: 'Grade detalhada com ordenacao local em todas as colunas e filtro rapido',
+            cls: 'ag-btn-extjs',
+            margin: '0 4 0 0',
+            handler: function() {
+                aplicarModoHistorico('tabela');
+            }
+        });
+        headerBox.add([btnTimeline, btnTabela]);
+        if (headerBox.updateLayout) headerBox.updateLayout();
+    }
+
+    var store = grid.getStore ? grid.getStore() : null;
+    if (store && !store._agHistTimelineStoreHooked) {
+        store.on('load', function() {
+            var tbFiltro = grid.down ? grid.down('#tbFiltroHistoricoLocal') : null;
+            var txtFiltro = tbFiltro && tbFiltro.down ? tbFiltro.down('#txtFiltroHistoricoTabela') : null;
+            if (txtFiltro && txtFiltro.getValue && txtFiltro.getValue().trim() !== '') {
+                aplicarFiltroLocalTabelaHistorico(grid, txtFiltro.getValue());
+            } else {
+                atualizarContadorTabelaHistorico(grid);
+            }
+            if (painelTimeline && !painelTimeline.isDestroyed && typeof painelTimeline._agAtualizarTimeline === 'function') {
+                painelTimeline._agAtualizarTimeline(true);
+            }
+            sincronizarDimensoesHistorico();
+        });
+        store._agHistTimelineStoreHooked = true;
+    }
+
+    if (!grid._agHistDblClickHooked) {
+        grid.on('itemdblclick', function(view, record) {
+            if (!record) return;
+            var infoNum = obterNumeroItemOrdenacaoHistorico(record);
+            var codInfo = extrairCodigoProdutoManutencao(record);
+            var codExib = codInfo.cod + (codInfo.ref ? '.' + codInfo.ref : '');
+            var desc = extrairDescricaoProdutoManutencao(record) || String(obterCampoRegistroManutencao(record, 'Produto') || '').trim();
+            state.itemKey = infoNum.num + '|' + infoNum.sub + '|' + codExib + '|' + desc;
+            aplicarModoHistorico('timeline');
+        });
+        grid._agHistDblClickHooked = true;
+    }
+
+    if (!painelTimeline._agModoInicialAplicado) {
+        painelTimeline._agModoInicialAplicado = true;
+        aplicarModoHistorico(obterModoVisualizacaoHistoricoDatas());
+    }
+}
+
+function configurarGridHistoricoManutencaoDatas(grid) {
+    if (!grid || grid.isDestroyed || !isGridHistoricoManutencaoDatas(grid)) return;
+    try {
+        if (!grid._agHistColunasReconfiguradas && grid.headerCt && typeof grid.headerCt.getGridColumns === 'function') {
+            var colsAtuais = grid.headerCt.getGridColumns() || [];
+            var jaTemCod = colsAtuais.some(function(c) {
+                return c && (c.dataIndex === '__CodProdutoHist' || c.header === 'Cód. Produto');
+            });
+            if (!jaTemCod && colsAtuais.length > 0 && typeof grid.reconfigure === 'function') {
+                var cfgs = colsAtuais.map(function(c) {
+                    return {
+                        header: c.text || c.header || '',
+                        text: c.text || c.header || '',
+                        dataIndex: c.dataIndex,
+                        width: c.width,
+                        hidden: !!c.hidden,
+                        renderer: c.renderer,
+                        sortable: true
+                    };
+                });
+                grid._agHistColunasReconfiguradas = true;
+                grid.reconfigure(grid.getStore(), transformarDefinicaoColunasHistoricoDatas(cfgs));
+            } else {
+                grid._agHistColunasReconfiguradas = true;
+            }
+        }
+
+        configurarOrdenacaoGridHistoricoDatas(grid);
+
+        var tbFiltro = grid.down ? grid.down('#tbFiltroHistoricoLocal') : null;
+        if (!tbFiltro && typeof grid.addDocked === 'function') {
+            tbFiltro = Ext.create('Ext.toolbar.Toolbar', {
+                itemId: 'tbFiltroHistoricoLocal',
+                dock: 'top',
+                items: [
+                    {
+                        xtype: 'textfield',
+                        itemId: 'txtFiltroHistoricoTabela',
+                        fieldLabel: 'Filtrar registros',
+                        labelWidth: 92,
+                        width: 340,
+                        emptyText: 'Item, cod. produto, descricao, data, motivo, usuario...',
+                        listeners: {
+                            change: {
+                                buffer: 180,
+                                fn: function(field, novoValor) {
+                                    var g = field.up('grid') || obterGridHistoricoManutencaoDatas();
+                                    if (g) aplicarFiltroLocalTabelaHistorico(g, novoValor);
+                                }
+                            }
+                        }
+                    },
+                    {
+                        xtype: 'button',
+                        itemId: 'btnLimparFiltroHistoricoTabela',
+                        text: 'Limpar filtro',
+                        cls: 'ag-btn-extjs',
+                        handler: function(btn) {
+                            var tb = btn.up('toolbar');
+                            var tf = tb ? tb.down('#txtFiltroHistoricoTabela') : null;
+                            if (tf) tf.setValue('');
+                            var g = btn.up('grid') || obterGridHistoricoManutencaoDatas();
+                            if (g) aplicarFiltroLocalTabelaHistorico(g, '');
+                        }
+                    },
+                    '->',
+                    {
+                        xtype: 'tbtext',
+                        itemId: 'lblQtdRegistrosHistoricoTabela',
+                        text: '0 registros',
+                        style: 'font-weight: bold; color: #15428b; margin-right: 6px;'
+                    },
+                    {
+                        xtype: 'tbtext',
+                        text: 'Dica: duplo clique na linha abre o item na Linha do Tempo',
+                        style: 'color: #4b5563; font-size: 10px;'
+                    }
+                ]
+            });
+            grid.addDocked(tbFiltro);
+            atualizarContadorTabelaHistorico(grid);
+        }
+
+        configurarPainelLinhaDoTempoHistorico(grid);
+    } catch (e) {
+        console.warn('[ERP Optimizer] Erro ao configurar Historico de Manutencao de Datas:', e);
+    }
+}
+
+// --------------------------------------------------------------------------
 // 7. Sincronização do Limite de 500 Registros e Injeção de Botões
 // --------------------------------------------------------------------------
 
@@ -3934,6 +5102,353 @@ function injetarEstilosPersonalizados() {
             animation: erp-spin 0.75s linear infinite;
             margin-right: 6px;
             vertical-align: middle;
+        }
+
+        /* ============================================================== */
+        /* Timeline Visual e Tabela do Historico de Alteracoes de Datas   */
+        /* ============================================================== */
+        .ag-hist-mode-btn-active {
+            background: linear-gradient(to bottom, #1e56a0 0%, #15428b 100%) !important;
+            border-color: #0e2f66 !important;
+            box-shadow: inset 0 1px 0 rgba(255,255,255,0.2) !important;
+        }
+        .ag-hist-mode-btn-active .x-btn-inner {
+            color: #ffffff !important;
+        }
+        .ag-hist-mode-btn-active:hover {
+            background: linear-gradient(to bottom, #2463b8 0%, #184b9c 100%) !important;
+        }
+        .ag-hist-timeline-root {
+            font-family: tahoma, arial, verdana, sans-serif;
+            font-size: 11px;
+            color: #1f2937;
+            background: #f3f6fb;
+            height: 100%;
+            display: flex;
+            flex-direction: column;
+            box-sizing: border-box;
+        }
+        .ag-hist-tl-toolbar {
+            display: flex;
+            flex-wrap: wrap;
+            align-items: center;
+            gap: 8px;
+            padding: 8px 12px;
+            background: linear-gradient(to bottom, #ffffff 0%, #e9f0fa 100%);
+            border-bottom: 1px solid #b5c9e2;
+            flex-shrink: 0;
+        }
+        .ag-hist-tl-filter-group {
+            display: inline-flex;
+            align-items: center;
+            gap: 5px;
+        }
+        .ag-hist-tl-filter-group label {
+            font-weight: bold;
+            color: #15428b;
+            font-size: 11px;
+            white-space: nowrap;
+        }
+        .ag-hist-tl-input,
+        .ag-hist-tl-select {
+            height: 24px;
+            padding: 2px 7px;
+            border: 1px solid #9bb6d6;
+            border-radius: 3px;
+            background: #ffffff;
+            color: #1f2937;
+            font-family: tahoma, arial, verdana, sans-serif;
+            font-size: 11px;
+            outline: none;
+            box-sizing: border-box;
+        }
+        .ag-hist-tl-input {
+            width: 210px;
+        }
+        .ag-hist-tl-input:focus,
+        .ag-hist-tl-select:focus {
+            border-color: #15428b;
+            box-shadow: 0 0 0 2px rgba(21, 66, 139, 0.12);
+        }
+        .ag-hist-tl-btn {
+            height: 24px;
+            padding: 0 10px;
+            border: 1px solid #a3bde3;
+            border-radius: 3px;
+            background: linear-gradient(to bottom, #ffffff 0%, #e2ecf7 100%);
+            color: #15428b;
+            font-family: tahoma, arial, verdana, sans-serif;
+            font-size: 11px;
+            font-weight: bold;
+            cursor: pointer;
+            white-space: nowrap;
+        }
+        .ag-hist-tl-btn:hover {
+            background: linear-gradient(to bottom, #eaf2fd 0%, #d3e5fa 100%);
+            border-color: #7da2ce;
+        }
+        .ag-hist-tl-stats {
+            margin-left: auto;
+            font-size: 11px;
+            color: #334e68;
+            font-weight: bold;
+            background: #ffffff;
+            border: 1px solid #c5d6ec;
+            border-radius: 10px;
+            padding: 2px 10px;
+            white-space: nowrap;
+        }
+        .ag-hist-tl-scroll {
+            flex: 1 1 auto;
+            overflow-y: auto;
+            padding: 10px 12px 18px 12px;
+        }
+        .ag-hist-tl-empty {
+            background: #ffffff;
+            border: 1px dashed #b5c9e2;
+            border-radius: 4px;
+            padding: 28px 16px;
+            text-align: center;
+            color: #4b5563;
+            font-size: 12px;
+        }
+        .ag-hist-item-card {
+            background: #ffffff;
+            border: 1px solid #bfd1e8;
+            border-radius: 4px;
+            margin-bottom: 10px;
+            box-shadow: 0 1px 2px rgba(21, 66, 139, 0.06);
+            overflow: hidden;
+        }
+        .ag-hist-item-header {
+            display: flex;
+            flex-wrap: wrap;
+            align-items: center;
+            justify-content: space-between;
+            gap: 8px;
+            padding: 7px 12px;
+            background: linear-gradient(to bottom, #f4f8fd 0%, #e4edf9 100%);
+            border-bottom: 1px solid #c9daef;
+            cursor: pointer;
+            user-select: none;
+        }
+        .ag-hist-item-header:hover {
+            background: linear-gradient(to bottom, #eef5fc 0%, #dbe8f8 100%);
+        }
+        .ag-hist-item-title-wrap {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            min-width: 0;
+            flex: 1 1 320px;
+        }
+        .ag-hist-item-toggle {
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            width: 16px;
+            height: 16px;
+            border: 1px solid #8fb0d8;
+            border-radius: 2px;
+            background: #ffffff;
+            color: #15428b;
+            font-weight: bold;
+            font-size: 11px;
+            line-height: 14px;
+            flex-shrink: 0;
+        }
+        .ag-hist-badge-item {
+            background: #15428b;
+            color: #ffffff;
+            font-weight: bold;
+            font-size: 10px;
+            padding: 2px 7px;
+            border-radius: 3px;
+            flex-shrink: 0;
+        }
+        .ag-hist-badge-cod {
+            background: #eef4fc;
+            border: 1px solid #b5c9e2;
+            color: #0f3a75;
+            font-family: Consolas, monospace, sans-serif;
+            font-weight: bold;
+            font-size: 11px;
+            padding: 1px 6px;
+            border-radius: 3px;
+            flex-shrink: 0;
+        }
+        .ag-hist-item-desc {
+            font-weight: bold;
+            color: #111827;
+            font-size: 11px;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+        }
+        .ag-hist-item-meta {
+            display: flex;
+            flex-wrap: wrap;
+            align-items: center;
+            gap: 8px;
+            font-size: 11px;
+            color: #374151;
+        }
+        .ag-hist-pill-atual {
+            background: #ecfdf5;
+            border: 1px solid #a7f3d0;
+            color: #065f46;
+            padding: 2px 8px;
+            border-radius: 3px;
+            font-weight: bold;
+        }
+        .ag-hist-pill-qtd {
+            background: #f3f4f6;
+            border: 1px solid #d1d5db;
+            color: #374151;
+            padding: 2px 7px;
+            border-radius: 10px;
+            font-weight: bold;
+            font-size: 10px;
+        }
+        .ag-hist-steps-wrap {
+            padding: 10px 14px 8px 22px;
+            background: #ffffff;
+        }
+        .ag-hist-step {
+            position: relative;
+            padding: 0 0 12px 18px;
+            border-left: 2px solid #93b4dc;
+        }
+        .ag-hist-step:last-child {
+            padding-bottom: 2px;
+            border-left-color: transparent;
+        }
+        .ag-hist-step-dot {
+            position: absolute;
+            left: -6px;
+            top: 3px;
+            width: 10px;
+            height: 10px;
+            border-radius: 50%;
+            background: #15428b;
+            border: 2px solid #ffffff;
+            box-shadow: 0 0 0 1px #15428b;
+        }
+        .ag-hist-step:first-child .ag-hist-step-dot {
+            background: #0d9488;
+            box-shadow: 0 0 0 1px #0d9488;
+        }
+        .ag-hist-step-head {
+            display: flex;
+            flex-wrap: wrap;
+            align-items: center;
+            gap: 8px;
+            margin-bottom: 5px;
+        }
+        .ag-hist-step-date {
+            font-weight: bold;
+            color: #15428b;
+            font-size: 11px;
+        }
+        .ag-hist-step-user {
+            background: #f1f5f9;
+            border: 1px solid #cbd5e1;
+            color: #334155;
+            padding: 1px 6px;
+            border-radius: 3px;
+            font-size: 10px;
+            font-weight: bold;
+        }
+        .ag-hist-step-motivo {
+            background: #eff6ff;
+            border: 1px solid #bfdbfe;
+            color: #1e40af;
+            padding: 1px 7px;
+            border-radius: 3px;
+            font-size: 10px;
+            font-weight: bold;
+        }
+        .ag-hist-step-body {
+            background: #f8fafc;
+            border: 1px solid #e2e8f0;
+            border-radius: 4px;
+            padding: 6px 10px;
+            display: flex;
+            flex-direction: column;
+            gap: 4px;
+        }
+        .ag-hist-diff-row {
+            display: flex;
+            flex-wrap: wrap;
+            align-items: center;
+            gap: 8px;
+            line-height: 18px;
+        }
+        .ag-hist-diff-label {
+            min-width: 155px;
+            font-weight: bold;
+            color: #475569;
+        }
+        .ag-hist-val-old {
+            color: #991b1b;
+            background: #fef2f2;
+            border: 1px solid #fecaca;
+            padding: 0 6px;
+            border-radius: 3px;
+            text-decoration: line-through;
+        }
+        .ag-hist-val-vazio {
+            color: #64748b;
+            background: #f1f5f9;
+            border: 1px solid #e2e8f0;
+            padding: 0 6px;
+            border-radius: 3px;
+            font-style: italic;
+        }
+        .ag-hist-arrow {
+            color: #475569;
+            font-weight: bold;
+        }
+        .ag-hist-val-new {
+            color: #065f46;
+            background: #ecfdf5;
+            border: 1px solid #a7f3d0;
+            padding: 0 6px;
+            border-radius: 3px;
+            font-weight: bold;
+        }
+        .ag-hist-delta {
+            font-size: 10px;
+            font-weight: bold;
+            padding: 0 6px;
+            border-radius: 10px;
+        }
+        .ag-hist-delta-adiado {
+            background: #fff7ed;
+            border: 1px solid #fdba74;
+            color: #c2410c;
+        }
+        .ag-hist-delta-antecipado {
+            background: #ecfdf5;
+            border: 1px solid #86efac;
+            color: #15803d;
+        }
+        .ag-hist-delta-definido {
+            background: #eff6ff;
+            border: 1px solid #93c5fd;
+            color: #1d4ed8;
+        }
+        .ag-hist-delta-igual {
+            background: #f3f4f6;
+            border: 1px solid #d1d5db;
+            color: #4b5563;
+        }
+        .ag-hist-step-obs {
+            margin-top: 2px;
+            padding-top: 4px;
+            border-top: 1px dashed #dbe4ee;
+            color: #475569;
+            font-size: 11px;
         }
     `;
     try {
@@ -7063,6 +8578,8 @@ function hookViewSelecaoDocumentosManutencaoDeDatas() {
     }
 }
 
+// Hook da aba de confirmacao (Manutencao de Datas)
+
 function hookViewConfirmacaoDocumentosManutencaoDeDatas() {
     if (!window.GMF || !window.GMF.view || !window.GMF.view.dominio || !window.GMF.view.dominio.MovimentacaoDeEntradaESaida) return;
     var mov = window.GMF.view.dominio.MovimentacaoDeEntradaESaida;
@@ -7083,6 +8600,96 @@ function hookViewConfirmacaoDocumentosManutencaoDeDatas() {
             proto._agHookedConfig = true;
         }
     }
+}
+
+function hookHistoricoManutencaoDeDatas() {
+    if (!window.GMF) return;
+
+    try {
+        var histStoreProto = window.GMF.store &&
+            window.GMF.store.dominio &&
+            window.GMF.store.dominio.MovimentacaoDeEntradaESaida &&
+            window.GMF.store.dominio.MovimentacaoDeEntradaESaida.HistoricoDeManutencaoDeDatas &&
+            window.GMF.store.dominio.MovimentacaoDeEntradaESaida.HistoricoDeManutencaoDeDatas.StoreDeLogParaHistoricoDeManutencaoDeDatas &&
+            window.GMF.store.dominio.MovimentacaoDeEntradaESaida.HistoricoDeManutencaoDeDatas.StoreDeLogParaHistoricoDeManutencaoDeDatas.prototype;
+
+        if (histStoreProto) {
+            histStoreProto.remoteSort = false;
+            histStoreProto.pageSize = AG_HIST_PAGE_SIZE;
+            if (!histStoreProto._agHistStoreHooked) {
+                var origStoreCtor = histStoreProto.constructor;
+                histStoreProto.constructor = function() {
+                    var ret = origStoreCtor.apply(this, arguments);
+                    try {
+                        this.remoteSort = false;
+                        this.pageSize = AG_HIST_PAGE_SIZE;
+                        if (this.proxy) {
+                            this.proxy.extraParams = this.proxy.extraParams || {};
+                            this.proxy.extraParams.limit = AG_HIST_PAGE_SIZE;
+                        }
+                    } catch (e) {}
+                    return ret;
+                };
+                histStoreProto._agHistStoreHooked = true;
+            }
+        }
+    } catch (e) {}
+
+    try {
+        var histViewNs = window.GMF.view &&
+            window.GMF.view.dominio &&
+            window.GMF.view.dominio.MovimentacaoDeEntradaESaida &&
+            window.GMF.view.dominio.MovimentacaoDeEntradaESaida.HistoricoDeManutencaoDeDatas;
+
+        if (histViewNs && histViewNs.ListViewDeHistoricoDeManutencaoDatas && histViewNs.ListViewDeHistoricoDeManutencaoDatas.prototype) {
+            var gridProto = histViewNs.ListViewDeHistoricoDeManutencaoDatas.prototype;
+            gridProto.remoteSort = false;
+            gridProto.pageSize = AG_HIST_PAGE_SIZE;
+            if (!gridProto._agHistGridHooked) {
+                var origGridInit = gridProto.initComponent;
+                gridProto.initComponent = function() {
+                    this.remoteSort = false;
+                    this.pageSize = AG_HIST_PAGE_SIZE;
+
+                    var origCallParent = this.callParent;
+                    this.callParent = function() {
+                        this.remoteSort = false;
+                        this.pageSize = AG_HIST_PAGE_SIZE;
+                        if (Array.isArray(this.columns)) {
+                            this.columns = transformarDefinicaoColunasHistoricoDatas(this.columns);
+                            this._agHistColunasReconfiguradas = true;
+                        }
+                        if (this.store) {
+                            this.store.remoteSort = false;
+                            this.store.pageSize = AG_HIST_PAGE_SIZE;
+                            if (this.store.proxy) {
+                                this.store.proxy.extraParams = this.store.proxy.extraParams || {};
+                                this.store.proxy.extraParams.limit = AG_HIST_PAGE_SIZE;
+                            }
+                        }
+                        return origCallParent ? origCallParent.apply(this, arguments) : undefined;
+                    };
+
+                    var ret;
+                    try {
+                        ret = origGridInit.apply(this, arguments);
+                    } finally {
+                        this.callParent = origCallParent;
+                    }
+
+                    configurarOrdenacaoGridHistoricoDatas(this);
+                    this.on('afterrender', function() {
+                        configurarGridHistoricoManutencaoDatas(this);
+                        var me = this;
+                        setTimeout(function() { configurarGridHistoricoManutencaoDatas(me); }, 80);
+                        setTimeout(function() { configurarGridHistoricoManutencaoDatas(me); }, 300);
+                    });
+                    return ret;
+                };
+                gridProto._agHistGridHooked = true;
+            }
+        }
+    } catch (e) {}
 }
 
 // Hook global no Ext.window.Window.prototype.show para capturar a abertura de modais instantaneamente
@@ -7560,6 +9167,13 @@ function aplicarPatchesEstruturaisExtJS() {
         var gridConf = obterGridConfirmacaoManutencaoDatas();
         if (gridConf) {
             configurarGridConfirmacaoManutencaoDatas(gridConf);
+        }
+
+        // M. Configuração do Histórico de Alterações de Datas (Ordenação local + Linha do Tempo)
+        hookHistoricoManutencaoDeDatas();
+        var gridHist = obterGridHistoricoManutencaoDatas();
+        if (gridHist) {
+            configurarGridHistoricoManutencaoDatas(gridHist);
         }
     } catch(err) {
         // Silencioso para não gerar exceções não capturadas
