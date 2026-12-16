@@ -4095,6 +4095,41 @@ function gerarHtmlCardsTimelineHistorico(modelo, filtros, collapsedMap) {
     };
 }
 
+function calcularDimensoesDisponiveisHistorico(params) {
+    var p = params || {};
+    var fsRect = p.fieldsetRect || null;
+    var viewportH = Number(p.viewportH) || 0;
+    var viewportW = Number(p.viewportW) || 0;
+    var containerBottom = Number(p.containerBottom) || 0;
+    var topY = (fsRect && fsRect.bottom > 0) ? (fsRect.bottom + 4) : 0;
+
+    var bottomLimite = viewportH > 100 ? (viewportH - 46) : 0;
+    if (containerBottom > (topY + 120)) {
+        bottomLimite = bottomLimite > 0 ? Math.min(containerBottom, bottomLimite) : containerBottom;
+    }
+
+    var altura;
+    if (topY > 0 && bottomLimite > topY + 120) {
+        altura = Math.max(240, Math.floor(bottomLimite - topY - 10));
+    } else {
+        var baseH = Number(p.editH) || (viewportH > 120 ? viewportH - 120 : 0);
+        var fsH = Number(p.fsH) || 62;
+        altura = baseH > 150 ? Math.max(260, Math.floor(baseH - fsH - 65)) : 0;
+    }
+
+    var largura;
+    if (fsRect && fsRect.width > 200) {
+        largura = Math.floor(fsRect.width);
+    } else {
+        var refW = Number(p.tabW) > 100 ? (Number(p.tabW) - 24)
+            : (Number(p.editW) > 100 ? (Number(p.editW) - 45)
+            : (viewportW > 100 ? (viewportW - 60) : 0));
+        largura = refW > 0 ? Math.max(300, Math.floor(refW)) : 0;
+    }
+
+    return { width: largura, height: altura };
+}
+
 function configurarPainelLinhaDoTempoHistorico(grid) {
     if (!grid || grid.isDestroyed) return;
     var tab = grid.up ? grid.up('[itemid="tabHistoricoDoDocumento"]') : null;
@@ -4300,25 +4335,56 @@ function configurarPainelLinhaDoTempoHistorico(grid) {
             var fieldset = tab.down ? tab.down('[itemid="alteracoesNoDocumentoSelecionado"]') : null;
             var fsH = (fieldset && fieldset.getHeight && fieldset.getHeight() > 0) ? fieldset.getHeight() : 62;
 
-            var tabW = tab.getWidth ? tab.getWidth() : 0;
-            var tabH = tab.getHeight ? tab.getHeight() : 0;
-            var editW = (editView && editView.getWidth) ? editView.getWidth() : 0;
-            var editH = (editView && editView.getHeight) ? editView.getHeight() : 0;
+            var fieldsetDom = (fieldset && fieldset.getEl && fieldset.getEl()) ? fieldset.getEl().dom : null;
+            var fieldsetRect = fieldsetDom ? fieldsetDom.getBoundingClientRect() : null;
+            var viewportH = window.innerHeight || (document.documentElement ? document.documentElement.clientHeight : 0) || 0;
+            var viewportW = window.innerWidth || (document.documentElement ? document.documentElement.clientWidth : 0) || 0;
 
-            var w = tabW > 100 ? (tabW - 24) : (editW > 100 ? (editW - 45) : (wrapperPanel.getWidth ? wrapperPanel.getWidth() : 0));
-            var h = tabH > 120 ? Math.max(280, tabH - fsH - 22) : (editH > 150 ? Math.max(280, editH - fsH - 65) : (wrapperPanel.getHeight ? wrapperPanel.getHeight() : 0));
+            var containerBottom = 0;
+            var ancDom = (editView && editView.getEl && editView.getEl()) ? editView.getEl().dom : ((tab.getEl && tab.getEl()) ? tab.getEl().dom : null);
+            for (var lvl = 0; lvl < 6 && ancDom; lvl++) {
+                var rAnc = ancDom.getBoundingClientRect ? ancDom.getBoundingClientRect() : null;
+                if (rAnc && rAnc.height > 200 && rAnc.bottom > 200 && rAnc.bottom <= (viewportH - 20)) {
+                    containerBottom = containerBottom > 0 ? Math.min(containerBottom, rAnc.bottom) : rAnc.bottom;
+                }
+                ancDom = ancDom.parentElement;
+            }
+
+            var dims = calcularDimensoesDisponiveisHistorico({
+                fieldsetRect: fieldsetRect,
+                containerBottom: containerBottom,
+                tabW: tab.getWidth ? tab.getWidth() : 0,
+                editW: (editView && editView.getWidth) ? editView.getWidth() : 0,
+                editH: (editView && editView.getHeight) ? editView.getHeight() : 0,
+                fsH: fsH,
+                viewportH: viewportH,
+                viewportW: viewportW
+            });
+
+            var w = dims.width;
+            var h = dims.height;
 
             if (w > 100 && h > 150) {
                 if (painelTimeline.isVisible && painelTimeline.isVisible()) {
-                    if (painelTimeline.setSize) painelTimeline.setSize(w, h);
+                    var curTlW = painelTimeline.getWidth ? painelTimeline.getWidth() : 0;
+                    var curTlH = painelTimeline.getHeight ? painelTimeline.getHeight() : 0;
+                    if ((Math.abs(curTlW - w) > 2 || Math.abs(curTlH - h) > 2) && painelTimeline.setSize) {
+                        painelTimeline.setSize(w, h);
+                    }
                 }
                 if (wrapperPanel.isVisible && wrapperPanel.isVisible()) {
-                    if (wrapperPanel.setSize) wrapperPanel.setSize(w, h);
-                    if (grid.setSize) grid.setSize(w, h);
+                    var curGrW = grid.getWidth ? grid.getWidth() : 0;
+                    var curGrH = grid.getHeight ? grid.getHeight() : 0;
+                    if (Math.abs(curGrW - w) > 2 || Math.abs(curGrH - h) > 2) {
+                        if (wrapperPanel.setSize) wrapperPanel.setSize(w, h);
+                        if (grid.setSize) grid.setSize(w, h);
+                    }
                 }
             }
         } catch (e) {}
     }
+
+    painelTimeline._agSincronizarDimensoes = sincronizarDimensoesHistorico;
 
     if (!tab._agHistResizeHooked) {
         tab.on('resize', function() {
@@ -4337,6 +4403,39 @@ function configurarPainelLinhaDoTempoHistorico(grid) {
             setTimeout(sincronizarDimensoesHistorico, 30);
         });
         editViewPai._agHistEditResizeHooked = true;
+    }
+
+    if (!painelTimeline._agRespObserversBound) {
+        var debounceResizeTimer = null;
+        var dispararResizeDebounced = function() {
+            if (debounceResizeTimer) clearTimeout(debounceResizeTimer);
+            debounceResizeTimer = setTimeout(sincronizarDimensoesHistorico, 50);
+        };
+
+        window.addEventListener('resize', dispararResizeDebounced);
+
+        var roInstance = null;
+        if (typeof window.ResizeObserver === 'function') {
+            try {
+                roInstance = new window.ResizeObserver(dispararResizeDebounced);
+                var fsObs = tab.down ? tab.down('[itemid="alteracoesNoDocumentoSelecionado"]') : null;
+                if (fsObs && fsObs.getEl && fsObs.getEl() && fsObs.getEl().dom) {
+                    roInstance.observe(fsObs.getEl().dom);
+                }
+                if (editViewPai && editViewPai.getEl && editViewPai.getEl() && editViewPai.getEl().dom) {
+                    roInstance.observe(editViewPai.getEl().dom);
+                }
+            } catch (e) {}
+        }
+
+        painelTimeline.on('destroy', function() {
+            if (debounceResizeTimer) clearTimeout(debounceResizeTimer);
+            window.removeEventListener('resize', dispararResizeDebounced);
+            if (roInstance && typeof roInstance.disconnect === 'function') {
+                roInstance.disconnect();
+            }
+        });
+        painelTimeline._agRespObserversBound = true;
     }
 
     // 2. Botoes de alternancia entre Linha do Tempo e Tabela Completa no cabecalho
@@ -4374,6 +4473,7 @@ function configurarPainelLinhaDoTempoHistorico(grid) {
             if (view && view.refresh) view.refresh();
         }
         sincronizarDimensoesHistorico();
+        setTimeout(sincronizarDimensoesHistorico, 60);
     }
 
     if (!btnTimeline) {
@@ -4415,6 +4515,7 @@ function configurarPainelLinhaDoTempoHistorico(grid) {
                 painelTimeline._agAtualizarTimeline(true);
             }
             sincronizarDimensoesHistorico();
+            setTimeout(sincronizarDimensoesHistorico, 60);
         });
         store._agHistTimelineStoreHooked = true;
     }
@@ -4435,6 +4536,8 @@ function configurarPainelLinhaDoTempoHistorico(grid) {
     if (!painelTimeline._agModoInicialAplicado) {
         painelTimeline._agModoInicialAplicado = true;
         aplicarModoHistorico(obterModoVisualizacaoHistoricoDatas());
+    } else if (typeof painelTimeline._agSincronizarDimensoes === 'function') {
+        painelTimeline._agSincronizarDimensoes();
     }
 }
 
@@ -5123,17 +5226,21 @@ function injetarEstilosPersonalizados() {
             font-size: 11px;
             color: #1f2937;
             background: #f3f6fb;
+            width: 100%;
             height: 100%;
             display: flex;
             flex-direction: column;
             box-sizing: border-box;
+            overflow: hidden;
+            border: 1px solid #b5c9e2;
+            border-radius: 3px;
         }
         .ag-hist-tl-toolbar {
             display: flex;
             flex-wrap: wrap;
             align-items: center;
-            gap: 8px;
-            padding: 8px 12px;
+            gap: 6px;
+            padding: 6px 10px;
             background: linear-gradient(to bottom, #ffffff 0%, #e9f0fa 100%);
             border-bottom: 1px solid #b5c9e2;
             flex-shrink: 0;
@@ -5142,6 +5249,7 @@ function injetarEstilosPersonalizados() {
             display: inline-flex;
             align-items: center;
             gap: 5px;
+            min-width: 0;
         }
         .ag-hist-tl-filter-group label {
             font-weight: bold;
@@ -5163,7 +5271,24 @@ function injetarEstilosPersonalizados() {
             box-sizing: border-box;
         }
         .ag-hist-tl-input {
-            width: 210px;
+            width: 175px;
+            min-width: 120px;
+            max-width: 240px;
+            flex: 1 1 140px;
+        }
+        .ag-hist-tl-select {
+            max-width: 230px;
+            min-width: 90px;
+            overflow: hidden;
+            text-overflow: ellipsis;
+        }
+        #selItemTimelineHist {
+            width: 215px;
+            max-width: 240px;
+        }
+        #selUsuarioTimelineHist {
+            width: 115px;
+            max-width: 145px;
         }
         .ag-hist-tl-input:focus,
         .ag-hist-tl-select:focus {
@@ -5172,7 +5297,7 @@ function injetarEstilosPersonalizados() {
         }
         .ag-hist-tl-btn {
             height: 24px;
-            padding: 0 10px;
+            padding: 0 8px;
             border: 1px solid #a3bde3;
             border-radius: 3px;
             background: linear-gradient(to bottom, #ffffff 0%, #e2ecf7 100%);
@@ -5200,6 +5325,7 @@ function injetarEstilosPersonalizados() {
         }
         .ag-hist-tl-scroll {
             flex: 1 1 auto;
+            min-height: 0;
             overflow-y: auto;
             padding: 10px 12px 18px 12px;
         }
@@ -5240,7 +5366,7 @@ function injetarEstilosPersonalizados() {
             align-items: center;
             gap: 8px;
             min-width: 0;
-            flex: 1 1 320px;
+            flex: 1 1 220px;
         }
         .ag-hist-item-toggle {
             display: inline-flex;
@@ -5385,7 +5511,7 @@ function injetarEstilosPersonalizados() {
             line-height: 18px;
         }
         .ag-hist-diff-label {
-            min-width: 155px;
+            min-width: 145px;
             font-weight: bold;
             color: #475569;
         }
