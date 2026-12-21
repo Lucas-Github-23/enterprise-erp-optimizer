@@ -5576,6 +5576,88 @@ function injetarEstilosPersonalizados() {
             color: #475569;
             font-size: 11px;
         }
+
+        /* ============================================================== */
+        /* Chips e acoes rapidas de Dependencias (Sequencia de Operacoes) */
+        /* ============================================================== */
+        .ag-dep-chips-box {
+            margin-top: 6px;
+            padding: 7px 8px;
+            background: #f4f7fc;
+            border: 1px solid #bfd1e8;
+            border-radius: 3px;
+            font-family: tahoma, arial, verdana, sans-serif;
+            font-size: 11px;
+        }
+        .ag-dep-chips-list {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 5px;
+            min-height: 22px;
+            align-items: center;
+        }
+        .ag-dep-chip {
+            display: inline-flex;
+            align-items: center;
+            gap: 5px;
+            padding: 2px 7px;
+            background: #eef4fc;
+            border: 1px solid #8fb0d8;
+            border-radius: 3px;
+            color: #15428b;
+            font-weight: bold;
+            font-size: 11px;
+            line-height: 16px;
+        }
+        .ag-dep-chip-orfa {
+            background: #fef2f2;
+            border-color: #f87171;
+            color: #991b1b;
+        }
+        .ag-dep-chip-x {
+            border: none;
+            background: transparent;
+            color: inherit;
+            font-weight: bold;
+            font-size: 11px;
+            cursor: pointer;
+            padding: 0 2px;
+            line-height: 14px;
+            opacity: 0.8;
+        }
+        .ag-dep-chip-x:hover {
+            opacity: 1;
+            color: #b91c1c;
+        }
+        .ag-dep-actions {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 6px;
+            margin-top: 6px;
+            padding-top: 6px;
+            border-top: 1px dashed #c9daef;
+        }
+        .ag-dep-action-btn {
+            height: 22px;
+            padding: 0 8px;
+            border: 1px solid #a3bde3;
+            border-radius: 3px;
+            background: linear-gradient(to bottom, #ffffff 0%, #e2ecf7 100%);
+            color: #15428b;
+            font-family: tahoma, arial, verdana, sans-serif;
+            font-size: 11px;
+            font-weight: bold;
+            cursor: pointer;
+        }
+        .ag-dep-action-btn:hover {
+            background: linear-gradient(to bottom, #eaf2fd 0%, #d3e5fa 100%);
+            border-color: #7da2ce;
+        }
+        .ag-dep-empty {
+            color: #64748b;
+            font-style: italic;
+            font-size: 11px;
+        }
     `;
     try {
         (document.head || document.documentElement).appendChild(style);
@@ -7052,6 +7134,502 @@ function configurarJanelaNovaOperacao(win) {
 
     // Executa imediatamente se já houver valor
     sincronizar();
+    configurarAutoDependenciaNovaOperacao(win, lkPosto);
+}
+
+// --------------------------------------------------------------------------
+// 6.4.1 Dependencias de Sequencia de Operacoes (Correcao e Auto-vinculo 022/023)
+// --------------------------------------------------------------------------
+
+function parsearDependenciasOperacao(texto) {
+    if (texto === null || texto === undefined) return [];
+    var bruto = String(texto).trim();
+    if (!bruto) return [];
+    var partes = bruto.split(/[,;\s]+/);
+    var visto = {};
+    var resultado = [];
+    for (var i = 0; i < partes.length; i++) {
+        var item = partes[i].trim();
+        if (!item) continue;
+        var lower = item.toLowerCase();
+        if (lower === 'null' || lower === 'undefined') continue;
+        if (!visto[item]) {
+            visto[item] = true;
+            resultado.push(item);
+        }
+    }
+    return resultado;
+}
+
+function serializarDependenciasOperacao(lista) {
+    var limpa = Array.isArray(lista)
+        ? parsearDependenciasOperacao(lista.join(','))
+        : parsearDependenciasOperacao(lista);
+    return limpa.length > 0 ? (limpa.join(',') + ',') : '';
+}
+
+function adicionarDependenciaOperacao(atualStr, codigo) {
+    var lista = parsearDependenciasOperacao(atualStr);
+    if (codigo === null || codigo === undefined) {
+        return serializarDependenciasOperacao(lista);
+    }
+    var cod = String(codigo).trim();
+    if (!cod || cod.toLowerCase() === 'null' || cod.toLowerCase() === 'undefined') {
+        return serializarDependenciasOperacao(lista);
+    }
+    if (lista.indexOf(cod) === -1) {
+        lista.push(cod);
+    }
+    return serializarDependenciasOperacao(lista);
+}
+
+function removerDependenciaOperacao(atualStr, codigo) {
+    var lista = parsearDependenciasOperacao(atualStr);
+    var alvo = (codigo === null || codigo === undefined) ? '' : String(codigo).trim();
+    if (!alvo) return serializarDependenciasOperacao(lista);
+    var filtrada = lista.filter(function(item) {
+        return item !== alvo;
+    });
+    return serializarDependenciasOperacao(filtrada);
+}
+
+function removerDependenciasOrfasOperacao(atualStr, codigosValidosMap) {
+    var lista = parsearDependenciasOperacao(atualStr);
+    var mapa = codigosValidosMap || {};
+    var filtrada = lista.filter(function(item) {
+        return Boolean(mapa[item]);
+    });
+    return serializarDependenciasOperacao(filtrada);
+}
+
+function extrairCodigoPostoOperacao(valorOuOp) {
+    var raw = '';
+    if (valorOuOp && typeof valorOuOp === 'object') {
+        raw = valorOuOp.CodigoPostoDeTrabalho || valorOuOp.IDNomePostoDeTrabalho || valorOuOp.NomePostoDeTrabalho || '';
+    } else if (valorOuOp !== null && valorOuOp !== undefined) {
+        raw = String(valorOuOp);
+    }
+    var limpo = String(raw || '').trim();
+    if (!limpo) return '';
+    var match = limpo.match(/^\s*0*(\d+)\b/);
+    if (!match) return '';
+    var digits = match[1];
+    while (digits.length < 3) {
+        digits = '0' + digits;
+    }
+    return digits;
+}
+
+function extrairCodigoPostoDeLookup(lkPosto) {
+    if (!lkPosto) return '';
+    try {
+        if (lkPosto.model && typeof lkPosto.model.get === 'function') {
+            var codModel = extrairCodigoPostoOperacao(lkPosto.model.get('ID'));
+            if (codModel) return codModel;
+            var codIdNome = extrairCodigoPostoOperacao(lkPosto.model.get('IDNome'));
+            if (codIdNome) return codIdNome;
+        }
+        if (typeof lkPosto.getValue === 'function') {
+            var codVal = extrairCodigoPostoOperacao(lkPosto.getValue());
+            if (codVal) return codVal;
+        }
+        if (typeof lkPosto.getRawValue === 'function') {
+            var codRaw = extrairCodigoPostoOperacao(lkPosto.getRawValue());
+            if (codRaw) return codRaw;
+        }
+        var campoPesquisa = lkPosto.down ? lkPosto.down('[itemid=campoDePesquisa]') : null;
+        if (campoPesquisa) {
+            var txtVal = (campoPesquisa.getValue && campoPesquisa.getValue()) ||
+                (campoPesquisa.getRawValue && campoPesquisa.getRawValue()) ||
+                (campoPesquisa.inputEl && campoPesquisa.inputEl.dom && campoPesquisa.inputEl.dom.value) ||
+                '';
+            var codCampo = extrairCodigoPostoOperacao(txtVal);
+            if (codCampo) return codCampo;
+        }
+    } catch (e) {}
+    return '';
+}
+
+function calcularDependenciaAutomaticaOperacao(novaOp, operacoesExistentes, codigoPostoOverride) {
+    var codPosto = codigoPostoOverride
+        ? extrairCodigoPostoOperacao(codigoPostoOverride)
+        : extrairCodigoPostoOperacao(novaOp);
+    if (codPosto !== '022' && codPosto !== '023') return null;
+
+    var codNova = '';
+    if (novaOp && typeof novaOp === 'object') {
+        codNova = String(novaOp.CodigoDaOperacaoInterno || novaOp.CodigoDaOperacao || '').trim();
+    }
+
+    var cabecalhos = (operacoesExistentes || []).filter(function(op) {
+        if (!op) return false;
+        if (!(op.EhCabecalho === true || op.EhCabecalho == 1)) return false;
+        if (op.Status == 2) return false;
+        var codOp = String(op.CodigoDaOperacaoInterno || op.CodigoDaOperacao || '').trim();
+        if (!codOp) return false;
+        if (codNova && codOp === codNova) return false;
+        return true;
+    }).slice();
+
+    if (cabecalhos.length === 0) return '';
+
+    cabecalhos.sort(function(a, b) {
+        var nA = parseInt(String(a.CodigoDaOperacaoInterno || a.CodigoDaOperacao || '0'), 10) || 0;
+        var nB = parseInt(String(b.CodigoDaOperacaoInterno || b.CodigoDaOperacao || '0'), 10) || 0;
+        return nA - nB;
+    });
+
+    function obterPrimeiroItem(lista) {
+        for (var i = 0; i < lista.length; i++) {
+            var cp = extrairCodigoPostoOperacao(lista[i]);
+            if (cp !== '022' && cp !== '023') {
+                return lista[i];
+            }
+        }
+        return lista[0];
+    }
+
+    if (codPosto === '022') {
+        var primeiro = obterPrimeiroItem(cabecalhos);
+        var codPrimeiro = String(primeiro.CodigoDaOperacaoInterno || primeiro.CodigoDaOperacao || '').trim();
+        return serializarDependenciasOperacao([codPrimeiro]);
+    }
+
+    // codPosto === '023': depende do ultimo setor 022 ativo; se nao existir, segue a mesma regra do 022
+    var ops022 = cabecalhos.filter(function(op) {
+        return extrairCodigoPostoOperacao(op) === '022';
+    });
+    var alvo = ops022.length > 0 ? ops022[ops022.length - 1] : obterPrimeiroItem(cabecalhos);
+    var codAlvo = String(alvo.CodigoDaOperacaoInterno || alvo.CodigoDaOperacao || '').trim();
+    return serializarDependenciasOperacao([codAlvo]);
+}
+
+function ehJanelaOperacoesAnteriores(win) {
+    if (!win || win.isDestroyed || typeof win.down !== 'function') return false;
+    return Boolean(
+        win.down('[itemid=txtOperacoesAnteriores]') ||
+        win.down('[itemid=txtOperacoesAnterioresPorDocumento]')
+    );
+}
+
+function configurarJanelaOperacoesAnteriores(win) {
+    if (!win || win.isDestroyed || win._agDepModalConfigurada) return;
+    if (typeof win.down !== 'function') return;
+
+    var txtDeps = win.down('[itemid=txtOperacoesAnteriores]') || win.down('[itemid=txtOperacoesAnterioresPorDocumento]');
+    if (!txtDeps) return;
+
+    var cbo = win.down('[itemid=cboOperacao]') || win.down('[itemid=cboOperacaoPorDocumento]');
+    var btnAdd = win.down('[itemid=btnAdiciona]') || win.down('[itemid=btnAdicionaPorDocumento]');
+    var btnRem = win.down('[itemid=btnRemoveAnterior]') || win.down('[itemid=btnRemoveAnteriorPorDocumento]');
+    var form = win.down('form') || win.down('formularioPadrao');
+    var btnSalvar = win.down('button[text=Salvar]');
+    if (!btnSalvar && typeof win.query === 'function') {
+        var btns = win.query('button') || [];
+        for (var bi = 0; bi < btns.length; bi++) {
+            if (btns[bi] && btns[bi].text && btns[bi].text.trim() === 'Salvar') {
+                btnSalvar = btns[bi];
+                break;
+            }
+        }
+    }
+
+    win._agDepModalConfigurada = true;
+
+    function obterValorDeps() {
+        if (typeof txtDeps.getValue === 'function') return txtDeps.getValue();
+        return txtDeps.value || '';
+    }
+
+    var codigosValidosMap = {};
+    var descricoesMap = {};
+    var cboStore = (cbo && typeof cbo.getStore === 'function') ? cbo.getStore() : null;
+    var registrosCombo = [];
+    if (cboStore) {
+        if (cboStore.data && cboStore.data.items) {
+            registrosCombo = cboStore.data.items;
+        } else if (typeof cboStore.getRange === 'function') {
+            registrosCombo = cboStore.getRange();
+        }
+    }
+    registrosCombo.forEach(function(rec) {
+        if (!rec) return;
+        var idVal = typeof rec.get === 'function' ? rec.get('Id') : (rec.data ? rec.data.Id : rec.Id);
+        var descVal = typeof rec.get === 'function' ? rec.get('Descricao') : (rec.data ? rec.data.Descricao : rec.Descricao);
+        var idStr = (idVal === null || idVal === undefined) ? '' : String(idVal).trim();
+        if (idStr) {
+            codigosValidosMap[idStr] = true;
+            descricoesMap[idStr] = String(descVal || idStr).trim();
+        }
+    });
+
+    // Injeta dependencias orfas (operacoes excluidas) no combobox para permitir remocao nativa
+    var depsIniciais = parsearDependenciasOperacao(obterValorDeps());
+    if (cboStore && typeof cboStore.add === 'function') {
+        depsIniciais.forEach(function(cod) {
+            if (!codigosValidosMap[cod]) {
+                cboStore.add({ Id: cod, Descricao: cod + ' - (Operação excluída)' });
+            }
+        });
+    }
+
+    var chipsCmp = null;
+    function renderizarChipsDeps() {
+        if (!chipsCmp || chipsCmp.isDestroyed || !chipsCmp.rendered || !chipsCmp.getEl || !chipsCmp.getEl()) return;
+        var dom = chipsCmp.getEl().dom;
+        if (!dom) return;
+
+        var lista = parsearDependenciasOperacao(obterValorDeps());
+        var temOrfa = lista.some(function(c) { return !codigosValidosMap[c]; });
+        var html = [];
+        html.push('<div class="ag-dep-chips-box">');
+        html.push('<div class="ag-dep-chips-list">');
+        if (lista.length === 0) {
+            html.push('<span class="ag-dep-empty">Nenhuma operacao anterior selecionada.</span>');
+        } else {
+            lista.forEach(function(cod) {
+                var isOrfa = !codigosValidosMap[cod];
+                var label = isOrfa ? (cod + ' (excluida)') : (descricoesMap[cod] || cod);
+                html.push(
+                    '<span class="ag-dep-chip' + (isOrfa ? ' ag-dep-chip-orfa' : '') + '" data-dep-cod="' + htmlEncodeSeguro(cod) + '">' +
+                    htmlEncodeSeguro(label) +
+                    ' <button type="button" class="ag-dep-chip-x" data-action="remover-chip" data-dep-cod="' + htmlEncodeSeguro(cod) + '" title="Remover dependencia ' + htmlEncodeSeguro(cod) + '">x</button>' +
+                    '</span>'
+                );
+            });
+        }
+        html.push('</div>');
+
+        if (temOrfa || lista.length > 0) {
+            html.push('<div class="ag-dep-actions">');
+            if (temOrfa) {
+                html.push('<button type="button" class="ag-dep-action-btn" data-action="remover-orfas">Remover excluidas</button>');
+            }
+            if (lista.length > 0) {
+                html.push('<button type="button" class="ag-dep-action-btn" data-action="limpar-todas">Limpar todas</button>');
+            }
+            html.push('</div>');
+        }
+        html.push('</div>');
+        dom.innerHTML = html.join('');
+    }
+
+    function aplicarValorDeps(novoValor) {
+        var norm = serializarDependenciasOperacao(novoValor);
+        if (typeof txtDeps.setValue === 'function') {
+            txtDeps.setValue(norm);
+        }
+        txtDeps.value = norm;
+        renderizarChipsDeps();
+    }
+
+    // Normaliza imediatamente dependencias antigas sem virgula (ex: "10001" -> "10001,")
+    aplicarValorDeps(depsIniciais);
+
+    // Intercepta cliques nativos de Adicionar e Remover para evitar o bug de concatenacao/replace do ERP
+    if (btnAdd && typeof btnAdd.fireEvent === 'function' && !btnAdd._agDepClickIntercepted) {
+        var origFireAdd = btnAdd.fireEvent;
+        btnAdd.fireEvent = function(evName) {
+            if (evName === 'click') {
+                var valAdd = cbo ? (typeof cbo.getValue === 'function' ? cbo.getValue() : cbo.value) : '';
+                aplicarValorDeps(adicionarDependenciaOperacao(obterValorDeps(), valAdd));
+                return true;
+            }
+            return origFireAdd.apply(this, arguments);
+        };
+        btnAdd._agDepClickIntercepted = true;
+    }
+
+    if (btnRem && typeof btnRem.fireEvent === 'function' && !btnRem._agDepClickIntercepted) {
+        var origFireRem = btnRem.fireEvent;
+        btnRem.fireEvent = function(evName) {
+            if (evName === 'click') {
+                var valRem = cbo ? (typeof cbo.getValue === 'function' ? cbo.getValue() : cbo.value) : '';
+                aplicarValorDeps(removerDependenciaOperacao(obterValorDeps(), valRem));
+                return true;
+            }
+            return origFireRem.apply(this, arguments);
+        };
+        btnRem._agDepClickIntercepted = true;
+    }
+
+    // Redimensiona janela e adiciona container de chips clicaveis
+    try {
+        if (typeof win.setSize === 'function') win.setSize(460, 245);
+        if (typeof win.center === 'function') win.center();
+    } catch (e) {}
+
+    if (form && typeof form.add === 'function' && window.Ext && typeof window.Ext.create === 'function') {
+        chipsCmp = form.down ? form.down('#agDepChipsContainer') : null;
+        if (!chipsCmp) {
+            chipsCmp = Ext.create('Ext.Component', {
+                itemId: 'agDepChipsContainer',
+                anchor: '100%',
+                html: ''
+            });
+            form.add(chipsCmp);
+            if (typeof form.updateLayout === 'function') form.updateLayout();
+        }
+
+        function vincularEventosChips() {
+            if (!chipsCmp || chipsCmp.isDestroyed || !chipsCmp.rendered || !chipsCmp.getEl || !chipsCmp.getEl()) return;
+            var dom = chipsCmp.getEl().dom;
+            if (!dom || dom._agDepChipsEventsBound) return;
+            dom.addEventListener('click', function(ev) {
+                var alvo = ev.target;
+                if (!alvo || !alvo.getAttribute) return;
+                var acao = alvo.getAttribute('data-action');
+                if (acao === 'remover-chip') {
+                    var cod = alvo.getAttribute('data-dep-cod');
+                    aplicarValorDeps(removerDependenciaOperacao(obterValorDeps(), cod));
+                } else if (acao === 'remover-orfas') {
+                    aplicarValorDeps(removerDependenciasOrfasOperacao(obterValorDeps(), codigosValidosMap));
+                } else if (acao === 'limpar-todas') {
+                    aplicarValorDeps('');
+                }
+            });
+            dom._agDepChipsEventsBound = true;
+        }
+
+        if (chipsCmp.rendered) {
+            vincularEventosChips();
+            renderizarChipsDeps();
+        } else if (typeof chipsCmp.on === 'function') {
+            chipsCmp.on('afterrender', function() {
+                vincularEventosChips();
+                renderizarChipsDeps();
+            });
+        }
+    }
+
+    if (btnSalvar && typeof btnSalvar.handler === 'function' && !btnSalvar._agDepSalvarWrapped) {
+        var origSalvar = btnSalvar.handler;
+        btnSalvar.handler = function() {
+            aplicarValorDeps(obterValorDeps());
+            return origSalvar.apply(this, arguments);
+        };
+        btnSalvar._agDepSalvarWrapped = true;
+    }
+}
+
+function configurarJanelasOperacoesAnteriores() {
+    if (!window.Ext || !window.Ext.ComponentQuery) return;
+    try {
+        var janelas = window.Ext.ComponentQuery.query('window') || [];
+        for (var i = 0; i < janelas.length; i++) {
+            var w = janelas[i];
+            if (w && !w.isDestroyed && !w._agDepModalConfigurada && ehJanelaOperacoesAnteriores(w)) {
+                configurarJanelaOperacoesAnteriores(w);
+            }
+        }
+    } catch (e) {}
+}
+
+function obterContextoGridOperacoesSequencia(win) {
+    if (!window.Ext || !window.Ext.ComponentQuery) return null;
+    try {
+        var isDoc = Boolean(win && win.down && win.down('[itemid=lkPostoTrabalhoDoc]'));
+        var gridItemId = isDoc ? 'listaDeOperacoesItemPorDocumento' : 'listaDeOperacoesItem';
+        var grids = window.Ext.ComponentQuery.query('[itemid=' + gridItemId + ']') || [];
+        var gridAlvo = null;
+        for (var i = 0; i < grids.length; i++) {
+            var g = grids[i];
+            if (!g || g.isDestroyed) continue;
+            if (!gridAlvo) gridAlvo = g;
+            if (typeof g.isVisible === 'function' && g.isVisible(true)) {
+                gridAlvo = g;
+                break;
+            }
+        }
+        if (!gridAlvo) return null;
+
+        var curr = gridAlvo;
+        for (var step = 0; step < 8 && curr; step++) {
+            if (curr.config && curr.config.model && curr.config.model.data) {
+                return { grid: gridAlvo, modelData: curr.config.model.data };
+            }
+            curr = typeof curr.up === 'function' ? curr.up() : null;
+        }
+        return { grid: gridAlvo, modelData: null };
+    } catch (e) {}
+    return null;
+}
+
+function configurarAutoDependenciaNovaOperacao(win, lkPosto) {
+    if (!win || win.isDestroyed || !lkPosto) return;
+    var btnSalvar = win.down ? win.down('button[text=Salvar]') : null;
+    if (!btnSalvar && typeof win.query === 'function') {
+        var btns = win.query('button') || [];
+        for (var i = 0; i < btns.length; i++) {
+            if (btns[i] && btns[i].text && btns[i].text.trim() === 'Salvar') {
+                btnSalvar = btns[i];
+                break;
+            }
+        }
+    }
+    if (!btnSalvar || typeof btnSalvar.handler !== 'function' || btnSalvar._agAutoDepWrapped) return;
+
+    var origSalvarHandler = btnSalvar.handler;
+    btnSalvar.handler = function() {
+        var codPosto = extrairCodigoPostoDeLookup(lkPosto);
+        var ctx = obterContextoGridOperacoesSequencia(win);
+        var codigosAntes = {};
+        if (ctx && ctx.modelData && Array.isArray(ctx.modelData.Operacoes)) {
+            ctx.modelData.Operacoes.forEach(function(op) {
+                if (op && (op.EhCabecalho === true || op.EhCabecalho == 1)) {
+                    var c = String(op.CodigoDaOperacaoInterno || op.CodigoDaOperacao || '').trim();
+                    if (c) codigosAntes[c] = true;
+                }
+            });
+        }
+
+        var ret = origSalvarHandler.apply(this, arguments);
+
+        try {
+            var opsDepois = (ctx && ctx.modelData && Array.isArray(ctx.modelData.Operacoes))
+                ? ctx.modelData.Operacoes
+                : [];
+            var novaOp = null;
+            for (var k = 0; k < opsDepois.length; k++) {
+                var opCand = opsDepois[k];
+                if (!opCand || !(opCand.EhCabecalho === true || opCand.EhCabecalho == 1)) continue;
+                var codCand = String(opCand.CodigoDaOperacaoInterno || opCand.CodigoDaOperacao || '').trim();
+                if (codCand && !codigosAntes[codCand]) {
+                    novaOp = opCand;
+                    break;
+                }
+            }
+
+            if (novaOp && !String(novaOp.OperacoesAnteriores || '').trim()) {
+                var depAuto = calcularDependenciaAutomaticaOperacao(novaOp, opsDepois, codPosto);
+                if (depAuto) {
+                    novaOp.OperacoesAnteriores = depAuto;
+                    var store = (ctx.grid && typeof ctx.grid.getStore === 'function') ? ctx.grid.getStore() : null;
+                    if (store) {
+                        var items = (store.data && store.data.items) ? store.data.items : (typeof store.getRange === 'function' ? store.getRange() : []);
+                        for (var r = 0; r < items.length; r++) {
+                            var rec = items[r];
+                            if (!rec || !rec.data) continue;
+                            if (rec.data.ID === novaOp.ID || (
+                                (rec.data.EhCabecalho === true || rec.data.EhCabecalho == 1) &&
+                                String(rec.data.CodigoDaOperacaoInterno || '').trim() === String(novaOp.CodigoDaOperacaoInterno || '').trim()
+                            )) {
+                                rec.data.OperacoesAnteriores = depAuto;
+                                break;
+                            }
+                        }
+                    }
+                    var view = (ctx.grid && typeof ctx.grid.getView === 'function') ? ctx.grid.getView() : null;
+                    if (view && typeof view.refresh === 'function') {
+                        view.refresh();
+                    }
+                }
+            }
+        } catch (e) {}
+
+        return ret;
+    };
+    btnSalvar._agAutoDepWrapped = true;
 }
 
 // Varre janelas ativas para plugar a sincronização caso alguma já esteja aberta
@@ -7061,9 +7639,13 @@ function configurarJanelasNovaOperacao() {
         var janelas = window.Ext.ComponentQuery.query('window') || [];
         for (var i = 0; i < janelas.length; i++) {
             var w = janelas[i];
-            if (w && !w.isDestroyed && !w._agAutoDescricaoConfigurada) {
-                if (w.down('[itemid=lkPostoTrabalho]') || w.down('[itemid=lkPostoTrabalhoDoc]') || w.down('LookupDePostoDeTrabalho') || w.down('[name=postoTrabalho]')) {
-                    configurarJanelaNovaOperacao(w);
+            if (w && !w.isDestroyed) {
+                var lk = w.down('[itemid=lkPostoTrabalho]') || w.down('[itemid=lkPostoTrabalhoDoc]') || w.down('LookupDePostoDeTrabalho') || w.down('[name=postoTrabalho]');
+                if (lk) {
+                    if (!w._agAutoDescricaoConfigurada) {
+                        configurarJanelaNovaOperacao(w);
+                    }
+                    configurarAutoDependenciaNovaOperacao(w, lk);
                 }
             }
         }
@@ -8886,6 +9468,13 @@ function hookJanelaExtJSNovaOperacao() {
                     setTimeout(function() { configurarJanelaAlteracaoDatasManutencao(win); }, 150);
                     setTimeout(function() { configurarJanelaAlteracaoDatasManutencao(win); }, 300);
                 }
+
+                // Pós-show Selecionar Operações Anteriores (Dependências)
+                if (ehJanelaOperacoesAnteriores(win)) {
+                    configurarJanelaOperacoesAnteriores(win);
+                    setTimeout(function() { configurarJanelaOperacoesAnteriores(win); }, 20);
+                    setTimeout(function() { configurarJanelaOperacoesAnteriores(win); }, 80);
+                }
             } catch(e) {}
 
             return ret;
@@ -9301,6 +9890,9 @@ function aplicarPatchesEstruturaisExtJS() {
         if (gridHist) {
             configurarGridHistoricoManutencaoDatas(gridHist);
         }
+
+        // N. Janela "Selecionar Operações Anteriores" (Remoção sem vírgula / órfãs)
+        configurarJanelasOperacoesAnteriores();
     } catch(err) {
         // Silencioso para não gerar exceções não capturadas
     }
