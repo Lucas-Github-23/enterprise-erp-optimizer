@@ -7795,7 +7795,20 @@ function salvarModeloSequenciaOperacoes(modelObj, ops, grid, onSuccess, onFailur
                     delete op._agNovaNaoSalva;
                 }
             });
-            invalidarCacheOperacoesAtivasLista();
+            var ehPorDocSave = Boolean(
+                (modelObj.$className && String(modelObj.$className).indexOf('PorDocumento') !== -1) ||
+                (modelObj.data && Number(modelObj.data.IDDoDocumento) > 0)
+            );
+            if (modelObj.data && modelObj.data.ID !== undefined && modelObj.data.ID !== null && String(modelObj.data.ID).trim() !== '') {
+                atualizarCacheOperacoesAtivasPorItem(modelObj.data.ID, listaOps, ehPorDocSave, modelObj.data);
+            } else if (modelObj.data && modelObj.data.IdDoProduto !== undefined && modelObj.data.IdDoProduto !== null && String(modelObj.data.IdDoProduto).trim() !== '') {
+                invalidarCacheOperacoesAtivasPorProduto(
+                    modelObj.data.IdDoProduto,
+                    modelObj.data.IdDaReferencia,
+                    modelObj.data.OpcaoPcp,
+                    modelObj.data.IDDoDocumento
+                );
+            }
             if (typeof onSuccess === 'function') onSuccess();
         },
         failure: function(rec, saveOp) {
@@ -7973,7 +7986,15 @@ function inativarOperacoesSequenciaNoServidor(opsPersistidas, modelData, onSucce
     var idx = 0;
     function executarProxima() {
         if (idx >= fila.length) {
-            invalidarCacheOperacoesAtivasLista();
+            var refOp = fila[0] || {};
+            var idProdInv = obterValorNaoVazio(modelData && modelData.IdDoProduto, refOp.IdDoProduto, '');
+            var idRefInv = obterValorNaoVazio(modelData && modelData.IdDaReferencia, refOp.IdDaReferencia, '');
+            var opcaoPcpInv = obterValorNaoVazio(modelData && modelData.OpcaoPcp, refOp.OpcaoPcp, '');
+            if (String(idProdInv).trim() !== '') {
+                invalidarCacheOperacoesAtivasPorProduto(idProdInv, idRefInv, opcaoPcpInv, idDocInt > 0 ? idDocInt : undefined);
+            } else {
+                invalidarCacheOperacoesAtivasLista();
+            }
             if (typeof onSuccess === 'function') onSuccess();
             return;
         }
@@ -8377,10 +8398,125 @@ function configurarGridsOperacoesSequencia() {
 }
 
 var AG_CACHE_OPS_ATIVAS_LISTA = {};
-var AG_CACHE_OPS_ATIVAS_TTL_MS = 30000;
+var AG_CACHE_OPS_ATIVAS_TTL_MS = 600000;
 
-function invalidarCacheOperacoesAtivasLista() {
-    AG_CACHE_OPS_ATIVAS_LISTA = {};
+function normalizarTokenCacheSequencia(v) {
+    if (v === null || v === undefined) return '';
+    return String(v).trim().toUpperCase();
+}
+
+function isStoreListaSequenciaOperacao(store) {
+    if (!store) return false;
+    try {
+        var cls = store.$className ? String(store.$className) : '';
+        if (cls.indexOf('StoreDeSequenciaDeOperacao') !== -1 && cls.indexOf('AtualizacaoDeEstoque') === -1) {
+            return true;
+        }
+        var proxy = store.proxy || (typeof store.getProxy === 'function' ? store.getProxy() : null);
+        var url = (proxy && proxy.url) ? String(proxy.url) : '';
+        if (url.indexOf('SequenciaDeOperacao/Listar') !== -1 || url.indexOf('SequenciaDeOperacaoPorDocumento/Listar') !== -1) {
+            return true;
+        }
+    } catch (e) {}
+    return false;
+}
+
+function isStoreListaSequenciaPorDocumento(store) {
+    if (!store) return false;
+    try {
+        var cls = store.$className ? String(store.$className) : '';
+        if (cls.indexOf('StoreDeSequenciaDeOperacaoPorDocumento') !== -1) return true;
+        var proxy = store.proxy || (typeof store.getProxy === 'function' ? store.getProxy() : null);
+        var url = (proxy && proxy.url) ? String(proxy.url) : '';
+        if (url.indexOf('SequenciaDeOperacaoPorDocumento/') !== -1) return true;
+    } catch (e) {}
+    return false;
+}
+
+function obterEndpointDetalhePorStore(store, ehPorDocOverride) {
+    var ehPorDoc = (ehPorDocOverride !== undefined && ehPorDocOverride !== null)
+        ? Boolean(ehPorDocOverride)
+        : isStoreListaSequenciaPorDocumento(store);
+    return ehPorDoc ? 'SequenciaDeOperacaoPorDocumento/ObterPorId' : 'SequenciaDeOperacao/ObterPorId';
+}
+
+function invalidarCacheOperacoesAtivasLista(idOpcional, ehPorDocOpcional) {
+    if (idOpcional === undefined || idOpcional === null || String(idOpcional).trim() === '') {
+        AG_CACHE_OPS_ATIVAS_LISTA = {};
+        return;
+    }
+    var idStr = String(idOpcional).trim();
+    if (ehPorDocOpcional !== undefined && ehPorDocOpcional !== null) {
+        var endpoint = ehPorDocOpcional ? 'SequenciaDeOperacaoPorDocumento/ObterPorId' : 'SequenciaDeOperacao/ObterPorId';
+        delete AG_CACHE_OPS_ATIVAS_LISTA[endpoint + '|' + idStr];
+        return;
+    }
+    var suffix = '|' + idStr;
+    var keys = Object.keys(AG_CACHE_OPS_ATIVAS_LISTA);
+    for (var i = 0; i < keys.length; i++) {
+        var k = keys[i];
+        if (k.length >= suffix.length && k.slice(-suffix.length) === suffix) {
+            delete AG_CACHE_OPS_ATIVAS_LISTA[k];
+        }
+    }
+}
+
+function atualizarCacheOperacoesAtivasPorItem(id, operacoes, ehPorDoc, meta) {
+    if (id === undefined || id === null) return false;
+    var idStr = String(id).trim();
+    if (!idStr) return false;
+    var descAtiva = formatarDescricaoOperacoesAtivas(operacoes);
+    var endpoint = ehPorDoc ? 'SequenciaDeOperacaoPorDocumento/ObterPorId' : 'SequenciaDeOperacao/ObterPorId';
+    var cacheKey = endpoint + '|' + idStr;
+    if (descAtiva === null) {
+        delete AG_CACHE_OPS_ATIVAS_LISTA[cacheKey];
+        return false;
+    }
+    var m = meta || {};
+    var existente = AG_CACHE_OPS_ATIVAS_LISTA[cacheKey] || {};
+    var docMeta = obterValorNaoVazio(m.IDDoDocumento, m.IdDoDocumento, '');
+    if (docMeta === '') {
+        docMeta = obterValorNaoVazio(m.idDoDocumento, existente.idDoDocumento, '');
+    }
+    AG_CACHE_OPS_ATIVAS_LISTA[cacheKey] = {
+        desc: descAtiva,
+        ts: Date.now(),
+        id: idStr,
+        ehPorDoc: Boolean(ehPorDoc),
+        idProduto: normalizarTokenCacheSequencia(obterValorNaoVazio(m.IdDoProduto, m.idProduto, existente.idProduto || '')),
+        idReferencia: normalizarTokenCacheSequencia(obterValorNaoVazio(m.IdDaReferencia, m.idReferencia, existente.idReferencia || '')),
+        opcaoPcp: normalizarTokenCacheSequencia(obterValorNaoVazio(m.OpcaoPcp, m.opcaoPcp, existente.opcaoPcp || '')),
+        idDoDocumento: normalizarTokenCacheSequencia(docMeta)
+    };
+    return true;
+}
+
+function invalidarCacheOperacoesAtivasPorProduto(idProduto, idReferencia, opcaoPcp, idDoDocumento) {
+    var prodNorm = normalizarTokenCacheSequencia(idProduto);
+    if (!prodNorm) return 0;
+    var refNorm = normalizarTokenCacheSequencia(idReferencia);
+    var pcpNorm = normalizarTokenCacheSequencia(opcaoPcp);
+    var docNorm = normalizarTokenCacheSequencia(idDoDocumento);
+    if (docNorm === '0') docNorm = '';
+
+    var removidos = 0;
+    var keys = Object.keys(AG_CACHE_OPS_ATIVAS_LISTA);
+    for (var i = 0; i < keys.length; i++) {
+        var k = keys[i];
+        var entry = AG_CACHE_OPS_ATIVAS_LISTA[k];
+        if (!entry) continue;
+        if (entry.idProduto !== prodNorm) continue;
+        if (refNorm !== '' && entry.idReferencia !== '' && entry.idReferencia !== refNorm) continue;
+        if (pcpNorm !== '' && entry.opcaoPcp !== '' && entry.opcaoPcp !== pcpNorm) continue;
+        if (docNorm !== '') {
+            if (!entry.ehPorDoc) continue;
+            var entryDoc = entry.idDoDocumento === '0' ? '' : entry.idDoDocumento;
+            if (entryDoc !== '' && entryDoc !== docNorm) continue;
+        }
+        delete AG_CACHE_OPS_ATIVAS_LISTA[k];
+        removidos++;
+    }
+    return removidos;
 }
 
 function formatarDescricaoOperacoesAtivas(operacoes) {
@@ -8435,6 +8571,248 @@ function obterEndpointDetalheSequenciaLista(grid) {
         url.indexOf('SequenciaDeOperacaoPorDocumento/') !== -1
     );
     return ehPorDoc ? 'SequenciaDeOperacaoPorDocumento/ObterPorId' : 'SequenciaDeOperacao/ObterPorId';
+}
+
+function enriquecerRegistrosSequenciaAntesDaPintura(store, records, urlDetalhe, ehPorDoc, token, callback) {
+    if (!Array.isArray(records) || records.length === 0) {
+        if (typeof callback === 'function') callback();
+        return;
+    }
+
+    var agora = Date.now();
+    var pendentes = [];
+
+    for (var i = 0; i < records.length; i++) {
+        var rec = records[i];
+        if (!rec || !rec.data) continue;
+        var rawId = (typeof rec.get === 'function') ? rec.get('ID') : rec.data.ID;
+        var idStr = (rawId === null || rawId === undefined) ? '' : String(rawId).trim();
+        if (!idStr) continue;
+
+        var cacheKey = urlDetalhe + '|' + idStr;
+        var cached = AG_CACHE_OPS_ATIVAS_LISTA[cacheKey];
+        if (cached && (agora - cached.ts < AG_CACHE_OPS_ATIVAS_TTL_MS)) {
+            if (cached.desc !== null && rec.data.Descricao !== cached.desc) {
+                rec.data.Descricao = cached.desc;
+            }
+            if (!cached.idProduto && rec.data.IdDoProduto !== undefined && rec.data.IdDoProduto !== null) {
+                cached.idProduto = normalizarTokenCacheSequencia(rec.data.IdDoProduto);
+            }
+            if (!cached.idReferencia && rec.data.IdDaReferencia !== undefined && rec.data.IdDaReferencia !== null) {
+                cached.idReferencia = normalizarTokenCacheSequencia(rec.data.IdDaReferencia);
+            }
+            if (!cached.opcaoPcp && rec.data.OpcaoPcp !== undefined && rec.data.OpcaoPcp !== null) {
+                cached.opcaoPcp = normalizarTokenCacheSequencia(rec.data.OpcaoPcp);
+            }
+            if (!cached.idDoDocumento) {
+                var docRec = obterValorNaoVazio(rec.data.IdDoDocumento, rec.data.IDDoDocumento, '');
+                if (docRec !== '') cached.idDoDocumento = normalizarTokenCacheSequencia(docRec);
+            }
+        } else {
+            pendentes.push({ rec: rec, id: idStr, cacheKey: cacheKey, meta: rec.data });
+        }
+    }
+
+    if (pendentes.length === 0 || !window.Ext || !window.Ext.Ajax || typeof window.Ext.Ajax.request !== 'function') {
+        if (typeof callback === 'function') callback();
+        return;
+    }
+
+    var finalizado = false;
+    var timerSeguranca = null;
+
+    function concluirUmaVez() {
+        if (finalizado) return;
+        finalizado = true;
+        if (timerSeguranca !== null) {
+            clearTimeout(timerSeguranca);
+            timerSeguranca = null;
+        }
+        if (store && (store.isDestroyed || store._agSeqAtivasToken !== token)) return;
+        if (typeof callback === 'function') callback();
+    }
+
+    var maxConcorrencia = 6;
+    var emAndamento = 0;
+    var idxFila = 0;
+
+    function finalizarItem() {
+        emAndamento--;
+        if (finalizado) return;
+        if (store && (store.isDestroyed || store._agSeqAtivasToken !== token)) {
+            finalizado = true;
+            if (timerSeguranca !== null) {
+                clearTimeout(timerSeguranca);
+                timerSeguranca = null;
+            }
+            return;
+        }
+        if (idxFila < pendentes.length) {
+            dispararProximos();
+        } else if (emAndamento === 0) {
+            concluirUmaVez();
+        }
+    }
+
+    function dispararProximos() {
+        while (!finalizado && emAndamento < maxConcorrencia && idxFila < pendentes.length) {
+            if (store && (store.isDestroyed || store._agSeqAtivasToken !== token)) {
+                finalizado = true;
+                if (timerSeguranca !== null) {
+                    clearTimeout(timerSeguranca);
+                    timerSeguranca = null;
+                }
+                return;
+            }
+            (function(item) {
+                emAndamento++;
+                window.Ext.Ajax.request({
+                    url: urlDetalhe,
+                    method: 'GET',
+                    params: { id: item.id },
+                    timeout: 12000,
+                    success: function(resp) {
+                        try {
+                            if (finalizado || (store && (store.isDestroyed || store._agSeqAtivasToken !== token))) {
+                                return;
+                            }
+                            var json = (window.Ext.decode ? window.Ext.decode(resp.responseText) : JSON.parse(resp.responseText));
+                            var ent = json && (json.Entidade || json.entidade);
+                            var ops = ent && (ent.Operacoes || ent.operacoes);
+                            var descAtiva = formatarDescricaoOperacoesAtivas(ops);
+                            if (descAtiva !== null) {
+                                atualizarCacheOperacoesAtivasPorItem(item.id, ops, ehPorDoc, ent || item.meta);
+                                if (item.rec && item.rec.data && item.rec.data.Descricao !== descAtiva) {
+                                    item.rec.data.Descricao = descAtiva;
+                                }
+                            }
+                        } catch (e) {}
+                        finally {
+                            finalizarItem();
+                        }
+                    },
+                    failure: function() {
+                        finalizarItem();
+                    }
+                });
+            })(pendentes[idxFila++]);
+        }
+    }
+
+    dispararProximos();
+    if (!finalizado) {
+        timerSeguranca = setTimeout(function() {
+            concluirUmaVez();
+        }, 12000);
+    }
+}
+
+function configurarInterceptacaoOnProxyLoadSequencia(target, ehPorDocOverride, isProto) {
+    if (!target) return;
+
+    if (!isProto && !target._agSeqBeforeLoadHooked && typeof target.on === 'function') {
+        target.on('beforeload', function() {
+            this._agSeqAtivasToken = (this._agSeqAtivasToken || 0) + 1;
+        });
+        target._agSeqBeforeLoadHooked = true;
+    }
+
+    if (target._agSeqOnProxyLoadHooked) return;
+    var origOnProxyLoad = target.onProxyLoad;
+    if (typeof origOnProxyLoad !== 'function') return;
+
+    target.onProxyLoad = function(operation) {
+        var me = this;
+        if (!me._agSeqBeforeLoadHooked && typeof me.on === 'function') {
+            me.on('beforeload', function() {
+                this._agSeqAtivasToken = (this._agSeqAtivasToken || 0) + 1;
+            });
+            me._agSeqBeforeLoadHooked = true;
+        }
+
+        if (!operation || (typeof operation.wasSuccessful === 'function' && !operation.wasSuccessful())) {
+            return origOnProxyLoad.apply(me, arguments);
+        }
+
+        var records = (typeof operation.getRecords === 'function' ? operation.getRecords() : []) || [];
+        if (records.length === 0) {
+            var resSet = typeof operation.getResultSet === 'function' ? operation.getResultSet() : null;
+            var total = (resSet && resSet.total !== undefined && resSet.total !== null) ? Number(resSet.total) : Number(me.totalCount || 0);
+            var retVazio = origOnProxyLoad.apply(me, arguments);
+            if (me.currentPage > 1 && total > 0 && typeof me.loadPage === 'function') {
+                var ultimaPagina = Math.max(1, Math.ceil(total / (me.pageSize || 30)));
+                if (ultimaPagina < me.currentPage) {
+                    me.loadPage(ultimaPagina);
+                }
+            }
+            return retVazio;
+        }
+
+        var ehPorDoc = (ehPorDocOverride !== undefined && ehPorDocOverride !== null)
+            ? Boolean(ehPorDocOverride)
+            : isStoreListaSequenciaPorDocumento(me);
+        var urlDetalhe = obterEndpointDetalhePorStore(me, ehPorDoc);
+        var token = (me._agSeqAtivasToken || 0) + 1;
+        me._agSeqAtivasToken = token;
+        var origArgs = arguments;
+
+        enriquecerRegistrosSequenciaAntesDaPintura(me, records, urlDetalhe, ehPorDoc, token, function() {
+            if (me.isDestroyed || me._agSeqAtivasToken !== token) return;
+            me._agSeqUltimaCargaEnriquecida = true;
+            origOnProxyLoad.apply(me, origArgs);
+        });
+    };
+    target._agSeqOnProxyLoadHooked = true;
+}
+
+function recarregarStoreMantendoPaginaSequencia(b) {
+    var st = b && b.store;
+    if (!st || !isStoreListaSequenciaOperacao(st)) return false;
+
+    var paginaAtual = parseInt(st.currentPage, 10);
+    if (isNaN(paginaAtual) || paginaAtual < 1) paginaAtual = 1;
+
+    var idSelecionado = null;
+    var gridLista = b.grid;
+    try {
+        if (gridLista && !gridLista.isDestroyed && typeof gridLista.getSelectionModel === 'function') {
+            var selModel = gridLista.getSelectionModel();
+            var sels = selModel && typeof selModel.getSelection === 'function' ? selModel.getSelection() : [];
+            if (sels && sels.length > 0 && sels[0]) {
+                var rawSelId = typeof sels[0].get === 'function' ? sels[0].get('ID') : (sels[0].data && sels[0].data.ID);
+                if (rawSelId !== undefined && rawSelId !== null && String(rawSelId).trim() !== '') {
+                    idSelecionado = String(rawSelId).trim();
+                }
+            }
+        }
+    } catch (e) {}
+
+    var onAfterLoad = function(records) {
+        if (!idSelecionado || !gridLista || gridLista.isDestroyed) return;
+        try {
+            var sm = typeof gridLista.getSelectionModel === 'function' ? gridLista.getSelectionModel() : null;
+            if (!sm || typeof sm.select !== 'function') return;
+            var listaRecs = Array.isArray(records) ? records : ((st.data && st.data.items) ? st.data.items : []);
+            for (var i = 0; i < listaRecs.length; i++) {
+                var r = listaRecs[i];
+                var rid = r && (typeof r.get === 'function' ? r.get('ID') : (r.data && r.data.ID));
+                if (rid !== undefined && rid !== null && String(rid).trim() === idSelecionado) {
+                    sm.select(r, false, true);
+                    break;
+                }
+            }
+        } catch (e) {}
+    };
+
+    if (typeof st.loadPage === 'function') {
+        st.loadPage(paginaAtual, { callback: onAfterLoad });
+    } else {
+        st.currentPage = paginaAtual;
+        if (typeof st.load === 'function') {
+            st.load({ callback: onAfterLoad });
+        }
+    }
+    return true;
 }
 
 function atualizarOperacoesAtivasNaListaSequencia(grid) {
@@ -8522,7 +8900,7 @@ function atualizarOperacoesAtivasNaListaSequencia(grid) {
                             var ops = ent && (ent.Operacoes || ent.operacoes);
                             var descAtiva = formatarDescricaoOperacoesAtivas(ops);
                             if (descAtiva !== null) {
-                                AG_CACHE_OPS_ATIVAS_LISTA[item.cacheKey] = { desc: descAtiva, ts: Date.now() };
+                                atualizarCacheOperacoesAtivasPorItem(item.id, ops, urlDetalhe.indexOf('PorDocumento') !== -1, ent || (item.rec && item.rec.data));
                                 if (item.rec && item.rec.data && item.rec.data.Descricao !== descAtiva) {
                                     item.rec.data.Descricao = descAtiva;
                                     houveMudanca = true;
@@ -8716,7 +9094,45 @@ function configurarListViewSequenciaDeOperacao(grid) {
 
     configurarOrdenacaoListaSequencia(grid);
 
-    if (!store._agListaSeqAtivasHooked && typeof store.on === 'function') {
+    var ehPorDocGrid = isStoreListaSequenciaPorDocumento(store) ||
+        grid.xtype === 'ListViewDeSequenciaDeOperacaoPorDocumento' ||
+        grid.itemId === 'ListViewDeSequenciaDeOperacaoPorDocumento' ||
+        grid.itemid === 'ListViewDeSequenciaDeOperacaoPorDocumento' ||
+        (typeof grid.isXType === 'function' && grid.isXType('ListViewDeSequenciaDeOperacaoPorDocumento'));
+
+    configurarInterceptacaoOnProxyLoadSequencia(store, ehPorDocGrid, false);
+
+    if (!grid._agListaReconfHooked && typeof grid.on === 'function') {
+        grid.on('reconfigure', function() {
+            configurarListViewSequenciaDeOperacao(grid);
+        });
+        grid._agListaReconfHooked = true;
+    }
+
+    var pt = typeof grid.down === 'function' ? grid.down('pagingtoolbar') : null;
+    if (pt && typeof pt.doRefresh === 'function' && !pt._agSeqRefreshHooked) {
+        var origDoRefresh = pt.doRefresh;
+        pt.doRefresh = function() {
+            var stAtual = typeof grid.getStore === 'function' ? grid.getStore() : grid.store;
+            if (stAtual) {
+                var ehPorDocRef = isStoreListaSequenciaPorDocumento(stAtual) || ehPorDocGrid;
+                var recsRef = (stAtual.data && stAtual.data.items)
+                    ? stAtual.data.items
+                    : (typeof stAtual.getRange === 'function' ? stAtual.getRange() : []);
+                for (var r = 0; r < recsRef.length; r++) {
+                    var recR = recsRef[r];
+                    var rawIdR = recR && (typeof recR.get === 'function' ? recR.get('ID') : (recR.data && recR.data.ID));
+                    if (rawIdR !== undefined && rawIdR !== null && String(rawIdR).trim() !== '') {
+                        invalidarCacheOperacoesAtivasLista(rawIdR, ehPorDocRef);
+                    }
+                }
+            }
+            return origDoRefresh.apply(this, arguments);
+        };
+        pt._agSeqRefreshHooked = true;
+    }
+
+    if (!store._agSeqOnProxyLoadHooked && !store._agListaSeqAtivasHooked && typeof store.on === 'function') {
         store.on('load', function() {
             atualizarOperacoesAtivasNaListaSequencia(grid);
         });
@@ -8726,7 +9142,7 @@ function configurarListViewSequenciaDeOperacao(grid) {
     var count = typeof store.getCount === 'function'
         ? store.getCount()
         : ((store.data && store.data.items) ? store.data.items.length : 0);
-    if (count > 0 && !grid._agListaSeqAtivasInicializado) {
+    if (count > 0 && !grid._agListaSeqAtivasInicializado && !store._agSeqUltimaCargaEnriquecida) {
         grid._agListaSeqAtivasInicializado = true;
         atualizarOperacoesAtivasNaListaSequencia(grid);
     }
@@ -9286,8 +9702,12 @@ function hookControllersDeSequenciaDeOperacao() {
                         model.save({
                             timeout: 600000,
                             callback: function(savedModel, saveOp, ok) {
-                                invalidarCacheOperacoesAtivasLista();
                                 var finalModel = (ok && savedModel) ? savedModel : model;
+                                if (finalModel && finalModel.data && finalModel.data.ID !== undefined && finalModel.data.ID !== null && String(finalModel.data.ID).trim() !== '') {
+                                    atualizarCacheOperacoesAtivasPorItem(finalModel.data.ID, res.operacoes, false, finalModel.data);
+                                } else if (finalModel && finalModel.data && finalModel.data.IdDoProduto !== undefined && finalModel.data.IdDoProduto !== null && String(finalModel.data.IdDoProduto).trim() !== '') {
+                                    invalidarCacheOperacoesAtivasPorProduto(finalModel.data.IdDoProduto, finalModel.data.IdDaReferencia, finalModel.data.OpcaoPcp, finalModel.data.IDDoDocumento);
+                                }
                                 if (finalModel && finalModel.data && (!Array.isArray(finalModel.data.Operacoes) || (finalModel.data.Operacoes.length === 0 && res.operacoes.length > 0))) {
                                     finalModel.data.Operacoes = res.operacoes;
                                 }
@@ -9341,13 +9761,150 @@ function hookControllersDeSequenciaDeOperacao() {
         });
     }
 
-    // Invalidacao automatica de cache quando qualquer operacao de SequenciaDeOperacao concluir no servidor
+    // Hook nos prototipos das stores de Sequencia de Operacoes para enriquecer antes da primeira pintura
+    if (window.GMF && window.GMF.store && window.GMF.store.dominio && window.GMF.store.dominio.Estoque) {
+        var estStores = window.GMF.store.dominio.Estoque;
+        if (estStores.StoreDeSequenciaDeOperacao && estStores.StoreDeSequenciaDeOperacao.prototype) {
+            configurarInterceptacaoOnProxyLoadSequencia(estStores.StoreDeSequenciaDeOperacao.prototype, false, true);
+        }
+        if (estStores.StoreDeSequenciaDeOperacaoPorDocumento && estStores.StoreDeSequenciaDeOperacaoPorDocumento.prototype) {
+            configurarInterceptacaoOnProxyLoadSequencia(estStores.StoreDeSequenciaDeOperacaoPorDocumento.prototype, true, true);
+        }
+    }
+
+    // Hook em GeradorDeComandosBase para manter a pagina atual na Lista de Sequencias de Operacoes
+    if (window.GMF && window.GMF.framework && window.GMF.framework.servico &&
+        window.GMF.framework.servico.GeradorDeComandosBase &&
+        window.GMF.framework.servico.GeradorDeComandosBase.prototype) {
+        var cmdBaseProto = window.GMF.framework.servico.GeradorDeComandosBase.prototype;
+        if (typeof cmdBaseProto.recarregarStore === 'function' && !cmdBaseProto._agSeqRecarregarPaginaHooked) {
+            var origRecarregarStore = cmdBaseProto.recarregarStore;
+            cmdBaseProto._agOrigRecarregarStore = origRecarregarStore;
+            cmdBaseProto.recarregarStore = function(b) {
+                if (recarregarStoreMantendoPaginaSequencia(b)) return;
+                return origRecarregarStore.apply(this, arguments);
+            };
+            cmdBaseProto._agSeqRecarregarPaginaHooked = true;
+        }
+        if (typeof cmdBaseProto.executarGrupoDeAcoes === 'function' && !cmdBaseProto._agSeqExecGrupoHooked) {
+            var origExecGrupo = cmdBaseProto.executarGrupoDeAcoes;
+            cmdBaseProto.executarGrupoDeAcoes = function(b, f) {
+                var origRef = cmdBaseProto._agOrigRecarregarStore;
+                if (origRef && b && b.comando && b.comando.funcoes && isStoreListaSequenciaOperacao(b.store)) {
+                    if (Array.isArray(b.comando.funcoes)) {
+                        var funcoesAjustadas = b.comando.funcoes.map(function(fn) {
+                            return fn === origRef ? recarregarStoreMantendoPaginaSequencia : fn;
+                        });
+                        var novoB = Object.assign({}, b, {
+                            comando: Object.assign({}, b.comando, { funcoes: funcoesAjustadas })
+                        });
+                        return origExecGrupo.call(this, novoB, f);
+                    } else if (b.comando.funcoes === origRef) {
+                        var novoBSingle = Object.assign({}, b, {
+                            comando: Object.assign({}, b.comando, { funcoes: recarregarStoreMantendoPaginaSequencia })
+                        });
+                        return origExecGrupo.call(this, novoBSingle, f);
+                    }
+                }
+                return origExecGrupo.apply(this, arguments);
+            };
+            cmdBaseProto._agSeqExecGrupoHooked = true;
+        }
+    }
+
+    // Atualizacao/invalidacao cirurgica de cache quando qualquer operacao de SequenciaDeOperacao concluir no servidor
     if (window.Ext && window.Ext.Ajax && typeof window.Ext.Ajax.on === 'function' && !window.Ext.Ajax._agCacheSeqInvalidHooked) {
         window.Ext.Ajax.on('requestcomplete', function(conn, resp, opts) {
             var u = (opts && opts.url) ? String(opts.url) : '';
-            if (/SequenciaDeOperacao(PorDocumento)?\/(Editar|Novo|Excluir|Copiar|AtivarOuInativarOperacao)/i.test(u)) {
+            var match = u.match(/SequenciaDeOperacao(PorDocumento)?\/(Editar|Novo|ExcluirTodasOperacoesDoItem|Excluir|Copiar|AtivarOuInativarOperacao)/i);
+            if (!match) return;
+            var ehPorDocReq = Boolean(match[1]);
+            var acao = String(match[2] || '').toLowerCase();
+
+            var respJson = null;
+            try {
+                if (resp && resp.responseText) {
+                    respJson = window.Ext.decode ? window.Ext.decode(resp.responseText) : JSON.parse(resp.responseText);
+                }
+            } catch (e) {}
+
+            var reqObj = null;
+            try {
+                if (opts && opts.jsonData && typeof opts.jsonData === 'object') {
+                    reqObj = opts.jsonData;
+                } else if (opts && typeof opts.jsonData === 'string') {
+                    reqObj = window.Ext.decode ? window.Ext.decode(opts.jsonData) : JSON.parse(opts.jsonData);
+                } else if (opts && typeof opts.params === 'string' && opts.params.trim().charAt(0) === '{') {
+                    reqObj = window.Ext.decode ? window.Ext.decode(opts.params) : JSON.parse(opts.params);
+                } else if (opts && opts.params && typeof opts.params === 'object') {
+                    reqObj = opts.params;
+                }
+            } catch (e) {}
+
+            if (acao === 'editar' || acao === 'novo') {
+                var ent = respJson && (respJson.Entidade || respJson.entidade);
+                var src = ent || reqObj || {};
+                var idEd = obterValorNaoVazio(ent && ent.ID, reqObj && reqObj.ID, '');
+                var opsEd = (ent && Array.isArray(ent.Operacoes)) ? ent.Operacoes : (reqObj && Array.isArray(reqObj.Operacoes) ? reqObj.Operacoes : null);
+                if (String(idEd).trim() !== '' && opsEd) {
+                    atualizarCacheOperacoesAtivasPorItem(idEd, opsEd, ehPorDocReq, src);
+                    return;
+                }
+                if (String(idEd).trim() !== '') {
+                    invalidarCacheOperacoesAtivasLista(idEd, ehPorDocReq);
+                    return;
+                }
+                var prodEd = obterValorNaoVazio(src.IdDoProduto, src.idProduto, '');
+                if (String(prodEd).trim() !== '') {
+                    invalidarCacheOperacoesAtivasPorProduto(
+                        prodEd,
+                        obterValorNaoVazio(src.IdDaReferencia, src.idReferencia, ''),
+                        obterValorNaoVazio(src.OpcaoPcp, src.opcaoPcp, ''),
+                        obterValorNaoVazio(src.IDDoDocumento, src.idDoDocumento, '')
+                    );
+                    return;
+                }
                 invalidarCacheOperacoesAtivasLista();
+                return;
             }
+
+            if (acao === 'ativarouinativaroperacao' || acao === 'excluirtodasoperacoesdoitem') {
+                var p = (opts && opts.params && typeof opts.params === 'object') ? opts.params : (reqObj || {});
+                var prodOp = obterValorNaoVazio(p.idProduto, p.IdDoProduto, '');
+                if (String(prodOp).trim() !== '') {
+                    invalidarCacheOperacoesAtivasPorProduto(
+                        prodOp,
+                        obterValorNaoVazio(p.idReferencia, p.IdDaReferencia, ''),
+                        obterValorNaoVazio(p.opcaoPcp, p.OpcaoPcp, ''),
+                        obterValorNaoVazio(p.idDoDocumento, p.IDDoDocumento, '')
+                    );
+                    return;
+                }
+                invalidarCacheOperacoesAtivasLista();
+                return;
+            }
+
+            if (acao === 'excluir') {
+                var idExc = reqObj ? obterValorNaoVazio(reqObj.ID, reqObj.id, '') : '';
+                if (String(idExc).trim() !== '') {
+                    invalidarCacheOperacoesAtivasLista(idExc, ehPorDocReq);
+                    return;
+                }
+                invalidarCacheOperacoesAtivasLista();
+                return;
+            }
+
+            if (acao === 'copiar') {
+                var idCop = respJson && respJson.idSequencia;
+                if (idCop !== undefined && idCop !== null && String(idCop).trim() !== '') {
+                    invalidarCacheOperacoesAtivasLista(idCop, ehPorDocReq);
+                    return;
+                }
+                invalidarCacheOperacoesAtivasLista();
+                return;
+            }
+
+            invalidarCacheOperacoesAtivasLista();
         });
         window.Ext.Ajax._agCacheSeqInvalidHooked = true;
     }
