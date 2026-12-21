@@ -7562,7 +7562,136 @@ function obterModelOperacoesPorGrid(grid) {
     return null;
 }
 
-function aplicarReordenacaoFinalSequencia(operacoes, plano, modelData) {
+function prepararSalvamentoDuasEtapasSequencia(operacoes) {
+    var lista = Array.isArray(operacoes) ? operacoes : [];
+    var novosCodigosSet = {};
+    var temNova = false;
+
+    lista.forEach(function(op) {
+        if (!op || !(op.EhCabecalho === true || op.EhCabecalho == 1) || op.Status == 2) return;
+        if (op._agNovaNaoSalva) {
+            var cod = String(obterValorNaoVazio(op.CodigoDaOperacaoInterno, op.CodigoDaOperacao, '')).trim();
+            if (cod) {
+                novosCodigosSet[cod] = true;
+                temNova = true;
+            }
+        }
+    });
+
+    if (!temNova) {
+        return { precisaDuasEtapas: false, backup: [] };
+    }
+
+    var backup = [];
+    lista.forEach(function(op) {
+        if (!op || !(op.EhCabecalho === true || op.EhCabecalho == 1) || op.Status == 2) return;
+        var codOp = String(obterValorNaoVazio(op.CodigoDaOperacaoInterno, op.CodigoDaOperacao, '')).trim();
+        var atual = (op.OperacoesAnteriores === null || op.OperacoesAnteriores === undefined)
+            ? ''
+            : String(op.OperacoesAnteriores);
+        if (!atual.trim()) return;
+
+        if (codOp && novosCodigosSet[codOp]) {
+            backup.push({ op: op, antes: atual });
+            op.OperacoesAnteriores = '';
+            return;
+        }
+
+        var deps = parsearDependenciasOperacao(atual);
+        var refsNova = deps.some(function(d) { return Boolean(novosCodigosSet[d]); });
+        if (refsNova) {
+            backup.push({ op: op, antes: atual });
+            var filtradas = deps.filter(function(d) { return !novosCodigosSet[d]; });
+            op.OperacoesAnteriores = serializarDependenciasOperacao(filtradas);
+        }
+    });
+
+    if (backup.length === 0) {
+        return { precisaDuasEtapas: false, backup: [] };
+    }
+
+    return { precisaDuasEtapas: true, backup: backup };
+}
+
+function restaurarDependenciasDuasEtapasSequencia(operacoes, backup) {
+    (backup || []).forEach(function(item) {
+        if (item && item.op) {
+            item.op.OperacoesAnteriores = item.antes;
+        }
+    });
+    (operacoes || []).forEach(function(op) {
+        if (op && op._agNovaNaoSalva) {
+            delete op._agNovaNaoSalva;
+        }
+    });
+}
+
+function salvarModeloSequenciaOperacoes(modelObj, ops, grid, onSuccess, onFailure) {
+    if (!modelObj || typeof modelObj.save !== 'function') {
+        if (typeof onFailure === 'function') onFailure('Modelo indisponivel para salvamento.');
+        return;
+    }
+
+    var listaOps = Array.isArray(ops) ? ops : (modelObj.data && Array.isArray(modelObj.data.Operacoes) ? modelObj.data.Operacoes : []);
+    listaOps.forEach(function(op) {
+        if (!op) return;
+        op.CodigoDaOperacao = obterValorNaoVazio(op.CodigoDaOperacaoInterno, op.CodigoDaOperacao, '');
+    });
+
+    try {
+        var form = (grid && typeof grid.up === 'function') ? grid.up('form') : null;
+        if (form && typeof form.getForm === 'function' && form.getForm() && typeof form.getForm().updateRecord === 'function') {
+            form.getForm().updateRecord(modelObj);
+        }
+    } catch (e) {}
+
+    if (modelObj.data) {
+        modelObj.data.Operacoes = listaOps;
+    }
+    if (typeof modelObj.Operacoes === 'function') {
+        try {
+            var assoc = modelObj.Operacoes();
+            if (assoc && typeof assoc.loadData === 'function') {
+                assoc.loadData(listaOps);
+            }
+        } catch (e) {}
+    }
+
+    modelObj.save({
+        timeout: 600000,
+        success: function() {
+            if (modelObj.data) {
+                modelObj.data.Operacoes = listaOps;
+            }
+            listaOps.forEach(function(op) {
+                if (op && op._agNovaNaoSalva) {
+                    delete op._agNovaNaoSalva;
+                }
+            });
+            invalidarCacheOperacoesAtivasLista();
+            if (typeof onSuccess === 'function') onSuccess();
+        },
+        failure: function(rec, saveOp) {
+            var detalhes = '';
+            try {
+                var resp = saveOp && saveOp.response;
+                if (resp && resp.status) detalhes += ' (HTTP ' + resp.status + ')';
+                if (resp && resp.responseText) {
+                    var parsed = (window.Ext && window.Ext.decode) ? window.Ext.decode(resp.responseText) : JSON.parse(resp.responseText);
+                    var msgSrv = parsed && (parsed.message || parsed.Message);
+                    if (msgSrv) detalhes += ': ' + msgSrv;
+                }
+            } catch (e) {}
+            if (typeof onFailure === 'function') {
+                onFailure('Falha ao salvar sequencia de operacoes' + detalhes + '.');
+            }
+        }
+    });
+}
+
+function aplicarReordenacaoFinalSequencia(operacoes, plano, modelData, opcoes) {
+    var opts = opcoes || {};
+    var deveAplicarDeps = opts.aplicarDependencias !== false;
     var lista = Array.isArray(operacoes) ? operacoes : [];
     var pl = plano || analisarReordenacaoFinalSequencia(lista);
     var md = modelData || {};
@@ -7620,7 +7749,37 @@ function aplicarReordenacaoFinalSequencia(operacoes, plano, modelData) {
         var idItemRef = obterValorNaoVazio(tpl.IDDoItemEReferencia, md.IDDoItemEReferencia, (idProd ? (idProd + '.' + idRef) : ''));
         var desc = tpl.Descricao || '';
 
-        var novaOp = {
+        var baseDto = {
+            ID: '',
+            IdDoProduto: '',
+            IdDaReferencia: '',
+            NomeProduto: '',
+            IDNomeProduto: '',
+            CodigoDaOperacao: undefined,
+            Descricao: '',
+            CodigoPostoDeTrabalho: '',
+            NomePostoDeTrabalho: '',
+            IDNomePostoDeTrabalho: '',
+            ValorCusto: 0,
+            EhCabecalho: true,
+            Sequencia: null,
+            Observacao: '',
+            OpcaoPcp: '',
+            CodigoDaOperacaoInterno: '',
+            OperacoesAnteriores: '',
+            QuantidadeComposicao: null,
+            Status: 1
+        };
+        if (window.Ext && typeof window.Ext.create === 'function') {
+            try {
+                var dtoInst = window.Ext.create('GMF.model.DTO.Estoque.DTODeOperacoesPorProduto');
+                if (dtoInst && dtoInst.data) {
+                    baseDto = Object.assign(baseDto, dtoInst.data);
+                }
+            } catch (e) {}
+        }
+
+        var novaOp = Object.assign({}, baseDto, {
             ID: opcaoPcp + '|' + idProd + '|' + idRef + '|' + novoCod + '|' + desc,
             OpcaoPcp: opcaoPcp,
             IdDoProduto: idProd,
@@ -7636,8 +7795,9 @@ function aplicarReordenacaoFinalSequencia(operacoes, plano, modelData) {
             ValorCusto: 0,
             EhCabecalho: true,
             Status: 1,
-            OperacoesAnteriores: ''
-        };
+            OperacoesAnteriores: '',
+            _agNovaNaoSalva: true
+        });
         lista.push(novaOp);
         criadas.push(novaOp);
 
@@ -7663,7 +7823,9 @@ function aplicarReordenacaoFinalSequencia(operacoes, plano, modelData) {
         return (Number(a && a.Sequencia) || 0) - (Number(b && b.Sequencia) || 0);
     });
 
-    var resCorrecao = corrigirDependenciasSequenciaOperacoes(lista);
+    var resCorrecao = deveAplicarDeps
+        ? corrigirDependenciasSequenciaOperacoes(lista)
+        : { alteradas: [], totalAlteradas: 0 };
     return {
         criadas: criadas,
         correcao: resCorrecao
@@ -7921,62 +8083,74 @@ function configurarGridOperacoesSequencia(grid) {
                                         : null;
                                     if (mask) mask.show();
 
+                                    var modelObj = obterModelOperacoesPorGrid(grid);
+
+                                    function exibirErroReord(erroMsg) {
+                                        if (mask) mask.hide();
+                                        if (lbl && typeof lbl.setText === 'function') lbl.setText(erroMsg);
+                                        if (window.Ext.Msg && typeof window.Ext.Msg.alert === 'function') {
+                                            window.Ext.Msg.alert('Corrigir Sequência', erroMsg);
+                                        }
+                                    }
+
+                                    function finalizarUiReord(textoSucesso) {
+                                        if (mask) mask.hide();
+                                        if (stAtual && typeof stAtual.loadData === 'function') {
+                                            stAtual.loadData(ops);
+                                        }
+                                        var viewReord = typeof grid.getView === 'function' ? grid.getView() : null;
+                                        if (viewReord && typeof viewReord.refresh === 'function') viewReord.refresh();
+                                        if (lbl && typeof lbl.setText === 'function') lbl.setText(textoSucesso);
+                                    }
+
                                     function executarInativacaoEReordenacao() {
                                         inativarOperacoesSequenciaNoServidor(
                                             plano.paraInativar,
                                             modelData,
                                             function() {
-                                                if (mask) mask.hide();
-                                                var resReord = aplicarReordenacaoFinalSequencia(ops, plano, modelData);
-                                                if (stAtual && typeof stAtual.loadData === 'function') {
-                                                    stAtual.loadData(ops);
-                                                }
-                                                var viewReord = typeof grid.getView === 'function' ? grid.getView() : null;
-                                                if (viewReord && typeof viewReord.refresh === 'function') viewReord.refresh();
-                                                if (lbl && typeof lbl.setText === 'function') {
-                                                    lbl.setText('Sequencia reorganizada (' + plano.paraInativar.length + ' inativada(s), ' + resReord.criadas.length + ' recriada(s)) e dependencias corrigidas. Clique em Salvar para gravar.');
+                                                // Etapa 1: recria operacoes no final SEM dependencias
+                                                var resReord = aplicarReordenacaoFinalSequencia(ops, plano, modelData, { aplicarDependencias: false });
+                                                if (modelObj && typeof modelObj.save === 'function') {
+                                                    // Salva 1: registra as novas operacoes no banco antes de referenciar dependencias
+                                                    salvarModeloSequenciaOperacoes(
+                                                        modelObj,
+                                                        ops,
+                                                        grid,
+                                                        function() {
+                                                            // Etapa 2: aplica dependencias padrao e executa Save 2
+                                                            corrigirDependenciasSequenciaOperacoes(ops);
+                                                            salvarModeloSequenciaOperacoes(
+                                                                modelObj,
+                                                                ops,
+                                                                grid,
+                                                                function() {
+                                                                    finalizarUiReord('Sequencia reorganizada (' + plano.paraInativar.length + ' inativada(s), ' + resReord.criadas.length + ' recriada(s)), dependencias aplicadas e salvas.');
+                                                                },
+                                                                exibirErroReord
+                                                            );
+                                                        },
+                                                        exibirErroReord
+                                                    );
+                                                } else {
+                                                    corrigirDependenciasSequenciaOperacoes(ops);
+                                                    finalizarUiReord('Sequencia reorganizada (' + plano.paraInativar.length + ' inativada(s), ' + resReord.criadas.length + ' recriada(s)) e dependencias corrigidas. Clique em Salvar para gravar.');
                                                 }
                                             },
-                                            function(erroMsg) {
-                                                if (mask) mask.hide();
-                                                if (lbl && typeof lbl.setText === 'function') lbl.setText(erroMsg);
-                                                if (window.Ext.Msg && typeof window.Ext.Msg.alert === 'function') {
-                                                    window.Ext.Msg.alert('Corrigir Sequência', erroMsg);
-                                                }
-                                            }
+                                            exibirErroReord
                                         );
                                     }
 
                                     var resLimpeza = limparDependenciasAntesDeInativar(ops, plano.paraInativar);
-                                    var modelObj = obterModelOperacoesPorGrid(grid);
                                     if (resLimpeza.alterou && modelObj && typeof modelObj.save === 'function') {
-                                        ops.forEach(function(op) {
-                                            if (op && (op.CodigoDaOperacao === null || op.CodigoDaOperacao === undefined || String(op.CodigoDaOperacao).trim() === '')) {
-                                                op.CodigoDaOperacao = op.CodigoDaOperacaoInterno;
+                                        salvarModeloSequenciaOperacoes(
+                                            modelObj,
+                                            ops,
+                                            grid,
+                                            executarInativacaoEReordenacao,
+                                            function() {
+                                                exibirErroReord('Nao foi possivel limpar as dependencias antes de inativar.');
                                             }
-                                        });
-                                        if (typeof modelObj.Operacoes === 'function') {
-                                            try {
-                                                var assoc = modelObj.Operacoes();
-                                                if (assoc && typeof assoc.loadData === 'function') {
-                                                    assoc.loadData(ops);
-                                                }
-                                            } catch (e) {}
-                                        }
-                                        modelObj.save({
-                                            timeout: 600000,
-                                            success: function() {
-                                                executarInativacaoEReordenacao();
-                                            },
-                                            failure: function() {
-                                                if (mask) mask.hide();
-                                                var msgSave = 'Nao foi possivel limpar as dependencias antes de inativar.';
-                                                if (lbl && typeof lbl.setText === 'function') lbl.setText(msgSave);
-                                                if (window.Ext.Msg && typeof window.Ext.Msg.alert === 'function') {
-                                                    window.Ext.Msg.alert('Corrigir Sequência', msgSave);
-                                                }
-                                            }
-                                        });
+                                        );
                                     } else {
                                         executarInativacaoEReordenacao();
                                     }
@@ -8624,6 +8798,9 @@ function configurarAutoDependenciaNovaOperacao(win, lkPosto) {
                 }
             }
 
+            if (novaOp) {
+                novaOp._agNovaNaoSalva = true;
+            }
             if (novaOp && !String(novaOp.OperacoesAnteriores || '').trim()) {
                 var depAuto = calcularDependenciaAutomaticaOperacao(novaOp, opsDepois, codPosto);
                 if (depAuto) {
@@ -8850,6 +9027,67 @@ function hookControllersDeSequenciaDeOperacao() {
             }
         });
         window.Ext.Ajax._agCacheSeqInvalidHooked = true;
+    }
+
+    // Hook em ServicoBase.salvar para salvamento em 2 etapas quando houver nova operacao com dependencia
+    if (window.GMF && window.GMF.framework && window.GMF.framework.servico &&
+        window.GMF.framework.servico.ServicoBase &&
+        window.GMF.framework.servico.ServicoBase.prototype &&
+        !window.GMF.framework.servico.ServicoBase.prototype._agSeqTwoPhaseSaveHooked) {
+        var servProto = window.GMF.framework.servico.ServicoBase.prototype;
+        var origSalvar = servProto.salvar;
+        servProto.salvar = function(b) {
+            var me = this;
+            var origArgs = arguments;
+            var model = b && b.model;
+            var className = (model && model.$className) ? String(model.$className) : '';
+            var ehSeqModel = className.indexOf('DTODeProdutoSequenciaOperacao') !== -1;
+
+            if (ehSeqModel && model && !model.phantom && model.data && model.data.ID && Array.isArray(model.data.Operacoes)) {
+                var opsModel = model.data.Operacoes;
+                var prep = prepararSalvamentoDuasEtapasSequencia(opsModel);
+                if (prep.precisaDuasEtapas) {
+                    var gridAlvo = (b.formulario && typeof b.formulario.down === 'function')
+                        ? (b.formulario.down('[itemid=listaDeOperacoesItem]') || b.formulario.down('[itemid=listaDeOperacoesItemPorDocumento]'))
+                        : null;
+                    var mask1 = (window.Ext && window.Ext.LoadMask && window.Ext.getBody)
+                        ? new window.Ext.LoadMask(window.Ext.getBody(), { msg: 'Salvando novas operacoes...' })
+                        : null;
+                    if (mask1) mask1.show();
+
+                    salvarModeloSequenciaOperacoes(
+                        model,
+                        opsModel,
+                        gridAlvo,
+                        function() {
+                            if (mask1) mask1.hide();
+                            restaurarDependenciasDuasEtapasSequencia(opsModel, prep.backup);
+                            if (typeof model.Operacoes === 'function') {
+                                try {
+                                    var assocRestore = model.Operacoes();
+                                    if (assocRestore && typeof assocRestore.loadData === 'function') {
+                                        assocRestore.loadData(opsModel);
+                                    }
+                                } catch (e) {}
+                            }
+                            origSalvar.apply(me, origArgs);
+                        },
+                        function(errMsg) {
+                            if (mask1) mask1.hide();
+                            prep.backup.forEach(function(item) {
+                                if (item && item.op) item.op.OperacoesAnteriores = item.antes;
+                            });
+                            if (window.Ext && window.Ext.Msg && typeof window.Ext.Msg.alert === 'function') {
+                                window.Ext.Msg.alert('Sequência de Operações', errMsg);
+                            }
+                        }
+                    );
+                    return;
+                }
+            }
+            return origSalvar.apply(this, arguments);
+        };
+        servProto._agSeqTwoPhaseSaveHooked = true;
     }
 }
 
