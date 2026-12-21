@@ -401,8 +401,8 @@ function limparElementosInjetadosDeOutrosGrids() {
 
         todosGrids.forEach(function(g) {
             if (!g || g.isDestroyed) return;
-            // Ignora o verdadeiro Grid de Produção e os Grids de Manutenção de Datas / Histórico
-            if (isGridDeProducao(g) || isGridSelecaoManutencaoDatas(g) || isGridConfirmacaoManutencaoDatas(g) || isGridHistoricoManutencaoDatas(g)) return;
+            // Ignora o verdadeiro Grid de Produção e os Grids de Manutenção de Datas / Histórico / Sequência de Operações
+            if (isGridDeProducao(g) || isGridSelecaoManutencaoDatas(g) || isGridConfirmacaoManutencaoDatas(g) || isGridHistoricoManutencaoDatas(g) || isGridOperacoesSequencia(g)) return;
 
             // 1. Limpa componentes indevidos da Toolbar Superior
             var topTb = g.down ? g.down('toolbar[dock="top"]') : null;
@@ -7304,6 +7304,328 @@ function calcularDependenciaAutomaticaOperacao(novaOp, operacoesExistentes, codi
     return serializarDependenciasOperacao([codAlvo]);
 }
 
+function corrigirDependenciasSequenciaOperacoes(operacoes) {
+    var lista = Array.isArray(operacoes) ? operacoes : [];
+    var codigosAtivosMap = {};
+
+    lista.forEach(function(op) {
+        if (!op) return;
+        if (!(op.EhCabecalho === true || op.EhCabecalho == 1)) return;
+        if (op.Status == 2) return;
+        var cod = String(op.CodigoDaOperacaoInterno || op.CodigoDaOperacao || '').trim();
+        if (cod) codigosAtivosMap[cod] = true;
+    });
+
+    var alteradas = [];
+    lista.forEach(function(op) {
+        if (!op) return;
+        if (!(op.EhCabecalho === true || op.EhCabecalho == 1)) return;
+        if (op.Status == 2) return;
+
+        var codOp = String(op.CodigoDaOperacaoInterno || op.CodigoDaOperacao || '').trim();
+        var codPosto = extrairCodigoPostoOperacao(op);
+        var valorAtual = (op.OperacoesAnteriores === null || op.OperacoesAnteriores === undefined)
+            ? ''
+            : String(op.OperacoesAnteriores);
+        var novoValor = valorAtual;
+
+        if (codPosto === '022' || codPosto === '023') {
+            var depAuto = calcularDependenciaAutomaticaOperacao(op, lista);
+            novoValor = depAuto === null ? '' : depAuto;
+        } else {
+            var depsValidas = parsearDependenciasOperacao(valorAtual).filter(function(dep) {
+                return Boolean(codigosAtivosMap[dep]) && dep !== codOp;
+            });
+            novoValor = serializarDependenciasOperacao(depsValidas);
+        }
+
+        if (novoValor !== valorAtual) {
+            op.OperacoesAnteriores = novoValor;
+            alteradas.push({
+                codigo: codOp,
+                posto: codPosto,
+                antes: valorAtual,
+                depois: novoValor
+            });
+        }
+    });
+
+    return {
+        alteradas: alteradas,
+        totalAlteradas: alteradas.length
+    };
+}
+
+function removerOperacoesInativasDaSequencia(operacoes, codigosInativosOrigem) {
+    var lista = Array.isArray(operacoes) ? operacoes : [];
+    var codigosInativosSet = {};
+
+    if (Array.isArray(codigosInativosOrigem)) {
+        codigosInativosOrigem.forEach(function(c) {
+            var limpo = (c === null || c === undefined) ? '' : String(c).trim();
+            if (limpo) codigosInativosSet[limpo] = true;
+        });
+    } else if (codigosInativosOrigem && typeof codigosInativosOrigem === 'object') {
+        Object.keys(codigosInativosOrigem).forEach(function(k) {
+            if (codigosInativosOrigem[k]) {
+                var limpo = String(k).trim();
+                if (limpo) codigosInativosSet[limpo] = true;
+            }
+        });
+    }
+
+    lista.forEach(function(op) {
+        if (!op) return;
+        if ((op.EhCabecalho === true || op.EhCabecalho == 1) && op.Status == 2) {
+            var codInat = String(op.CodigoDaOperacaoInterno || op.CodigoDaOperacao || '').trim();
+            if (codInat) codigosInativosSet[codInat] = true;
+        }
+    });
+
+    var filtradas = [];
+    var cabecalhosRemovidos = 0;
+    var linhasRemovidas = 0;
+
+    lista.forEach(function(op) {
+        if (!op) return;
+        var codOp = String(op.CodigoDaOperacaoInterno || op.CodigoDaOperacao || '').trim();
+        var ehInativa = (op.Status == 2) || Boolean(codOp && codigosInativosSet[codOp]);
+        if (ehInativa) {
+            linhasRemovidas++;
+            if (op.EhCabecalho === true || op.EhCabecalho == 1) {
+                cabecalhosRemovidos++;
+            }
+            return;
+        }
+        filtradas.push(op);
+    });
+
+    filtradas.forEach(function(op) {
+        if (!(op.EhCabecalho === true || op.EhCabecalho == 1)) return;
+        var atualRaw = (op.OperacoesAnteriores === null || op.OperacoesAnteriores === undefined)
+            ? ''
+            : String(op.OperacoesAnteriores);
+        var depsOrig = parsearDependenciasOperacao(atualRaw);
+        var foiAfetada = depsOrig.some(function(d) { return Boolean(codigosInativosSet[d]); });
+        var depsLimpas = depsOrig.filter(function(d) { return !codigosInativosSet[d]; });
+        var novaDep = serializarDependenciasOperacao(depsLimpas);
+
+        var codPosto = extrairCodigoPostoOperacao(op);
+        if ((codPosto === '022' || codPosto === '023') && (foiAfetada || !novaDep)) {
+            var recalc = calcularDependenciaAutomaticaOperacao(op, filtradas);
+            if (recalc !== null) novaDep = recalc;
+        }
+
+        if (foiAfetada || novaDep !== atualRaw) {
+            op.OperacoesAnteriores = novaDep;
+        }
+    });
+
+    return {
+        operacoes: filtradas,
+        cabecalhosRemovidos: cabecalhosRemovidos,
+        linhasRemovidas: linhasRemovidas,
+        codigosRemovidos: Object.keys(codigosInativosSet)
+    };
+}
+
+function isGridOperacoesSequencia(grid) {
+    if (!grid || grid.isDestroyed) return false;
+    var itemId = grid.itemId || grid.itemid || '';
+    if (itemId === 'listaDeOperacoesItem' || itemId === 'listaDeOperacoesItemPorDocumento') return true;
+    if (grid.xtype === 'ListViewDeOperacoesEItensDaSequencia') return true;
+    if (typeof grid.isXType === 'function' && grid.isXType('ListViewDeOperacoesEItensDaSequencia')) return true;
+    return false;
+}
+
+function obterModelDataOperacoesPorGrid(grid) {
+    if (!grid) return null;
+    var curr = grid;
+    for (var step = 0; step < 8 && curr; step++) {
+        if (curr.config && curr.config.model && curr.config.model.data) {
+            return curr.config.model.data;
+        }
+        curr = typeof curr.up === 'function' ? curr.up() : null;
+    }
+    return null;
+}
+
+function configurarGridOperacoesSequencia(grid) {
+    if (!grid || grid.isDestroyed || !isGridOperacoesSequencia(grid)) return;
+    try {
+        var tb = grid.down ? grid.down('#tbAcoesSequenciaOperacoes') : null;
+        if (!tb && typeof grid.addDocked === 'function' && window.Ext && typeof window.Ext.create === 'function') {
+            tb = Ext.create('Ext.toolbar.Toolbar', {
+                itemId: 'tbAcoesSequenciaOperacoes',
+                dock: 'top',
+                items: [
+                    {
+                        xtype: 'button',
+                        itemId: 'btnCorrigirDependenciasSequencia',
+                        text: 'Corrigir Dependências',
+                        tooltip: 'Normaliza vírgulas, remove dependências órfãs/inativas e vincula automaticamente 022 ao primeiro item ativo e 023 ao 022 (ou primeiro item ativo)',
+                        cls: 'ag-btn-extjs ag-btn-destaque-csv',
+                        handler: function() {
+                            var modelData = obterModelDataOperacoesPorGrid(grid);
+                            var store = typeof grid.getStore === 'function' ? grid.getStore() : null;
+                            var storeItems = [];
+                            if (store) {
+                                storeItems = (store.data && store.data.items)
+                                    ? store.data.items
+                                    : (typeof store.getRange === 'function' ? store.getRange() : []);
+                            }
+
+                            var ops = (modelData && Array.isArray(modelData.Operacoes))
+                                ? modelData.Operacoes
+                                : storeItems.map(function(rec) { return rec && rec.data; }).filter(Boolean);
+
+                            var res = corrigirDependenciasSequenciaOperacoes(ops);
+
+                            var porId = {};
+                            var porCod = {};
+                            ops.forEach(function(op) {
+                                if (!op || !(op.EhCabecalho === true || op.EhCabecalho == 1)) return;
+                                if (op.ID !== undefined && op.ID !== null) porId[op.ID] = op;
+                                var c = String(op.CodigoDaOperacaoInterno || op.CodigoDaOperacao || '').trim();
+                                if (c) porCod[c] = op;
+                            });
+
+                            storeItems.forEach(function(rec) {
+                                if (!rec || !rec.data) return;
+                                if (!(rec.data.EhCabecalho === true || rec.data.EhCabecalho == 1)) return;
+                                var matchOp = porId[rec.data.ID] || porCod[String(rec.data.CodigoDaOperacaoInterno || rec.data.CodigoDaOperacao || '').trim()];
+                                if (matchOp) {
+                                    rec.data.OperacoesAnteriores = matchOp.OperacoesAnteriores;
+                                }
+                            });
+
+                            var view = typeof grid.getView === 'function' ? grid.getView() : null;
+                            if (view && typeof view.refresh === 'function') {
+                                view.refresh();
+                            }
+
+                            var lbl = tb.down ? tb.down('#lblStatusCorrecaoDependencias') : null;
+                            if (lbl && typeof lbl.setText === 'function') {
+                                if (res.totalAlteradas > 0) {
+                                    var msg = res.totalAlteradas + (res.totalAlteradas === 1
+                                        ? ' operacao corrigida. Clique em Salvar para gravar.'
+                                        : ' operacoes corrigidas. Clique em Salvar para gravar.');
+                                    lbl.setText(msg);
+                                } else {
+                                    lbl.setText('Sequencia ja esta no padrao.');
+                                }
+                            }
+                        }
+                    },
+                    {
+                        xtype: 'tbtext',
+                        itemId: 'lblStatusCorrecaoDependencias',
+                        text: '',
+                        style: 'margin-left: 8px; color: #15428b; font-size: 11px; font-weight: bold;'
+                    }
+                ]
+            });
+            grid.addDocked(tb);
+        }
+
+        if (tb && window._agUltimoAvisoCopiaSemInativos) {
+            var aviso = window._agUltimoAvisoCopiaSemInativos;
+            var modelAtual = obterModelDataOperacoesPorGrid(grid);
+            var idProdAtual = modelAtual ? String(modelAtual.IdDoProduto || '').trim().toUpperCase() : '';
+            var idProdAviso = String(aviso.idProduto || '').trim().toUpperCase();
+            if ((Date.now() - aviso.ts < 15000) && (!idProdAviso || !idProdAtual || idProdAtual === idProdAviso)) {
+                var lblAviso = tb.down ? tb.down('#lblStatusCorrecaoDependencias') : null;
+                if (lblAviso && typeof lblAviso.setText === 'function') {
+                    lblAviso.setText(aviso.msg);
+                }
+                window._agUltimoAvisoCopiaSemInativos = null;
+            }
+        }
+    } catch (e) {
+        console.warn('[ERP Optimizer] Erro ao configurar toolbar de Sequencia de Operacoes:', e);
+    }
+}
+
+function configurarGridsOperacoesSequencia() {
+    if (!window.Ext || !window.Ext.ComponentQuery) return;
+    try {
+        var grids = window.Ext.ComponentQuery.query('ListViewDeOperacoesEItensDaSequencia, [itemid=listaDeOperacoesItem], [itemid=listaDeOperacoesItemPorDocumento]') || [];
+        for (var i = 0; i < grids.length; i++) {
+            configurarGridOperacoesSequencia(grids[i]);
+        }
+    } catch (e) {}
+}
+
+function ehJanelaCopiarSequencia(win) {
+    if (!win || win.isDestroyed || typeof win.down !== 'function') return false;
+    return Boolean(win.down('[itemid=txtidRefProdutoDestino]'));
+}
+
+function configurarJanelaCopiarSequencia(win) {
+    if (!win || win.isDestroyed || win._agCopiarSemInativosConfigurada) return;
+    var txtDestino = win.down ? win.down('[itemid=txtidRefProdutoDestino]') : null;
+    if (!txtDestino) return;
+
+    var btnCopiar = win.down ? win.down('button[text=Copiar]') : null;
+    if (!btnCopiar && typeof win.query === 'function') {
+        var btns = win.query('button') || [];
+        for (var i = 0; i < btns.length; i++) {
+            if (btns[i] && btns[i].text && btns[i].text.trim() === 'Copiar') {
+                btnCopiar = btns[i];
+                break;
+            }
+        }
+    }
+    if (!btnCopiar || typeof btnCopiar.handler !== 'function' || btnCopiar._agCopiarWrapped) return;
+
+    win._agCopiarSemInativosConfigurada = true;
+    var origCopiarHandler = btnCopiar.handler;
+    btnCopiar.handler = function() {
+        try {
+            var destRaw = typeof txtDestino.getValue === 'function' ? txtDestino.getValue() : (txtDestino.value || '');
+            var destStr = String(destRaw || '').trim();
+            var partesDest = destStr.split('.');
+            var idProdutoDestino = (partesDest[0] || '').trim();
+            var idRefDestino = (partesDest[1] || '').trim();
+
+            var ctxOrigem = obterContextoGridOperacoesSequencia(null);
+            var codigosInativosOrigem = [];
+            if (ctxOrigem && ctxOrigem.modelData && Array.isArray(ctxOrigem.modelData.Operacoes)) {
+                ctxOrigem.modelData.Operacoes.forEach(function(op) {
+                    if (op && (op.EhCabecalho === true || op.EhCabecalho == 1) && op.Status == 2) {
+                        var cod = String(op.CodigoDaOperacaoInterno || op.CodigoDaOperacao || '').trim();
+                        if (cod && codigosInativosOrigem.indexOf(cod) === -1) {
+                            codigosInativosOrigem.push(cod);
+                        }
+                    }
+                });
+            }
+
+            window._agAguardandoPosCopiaSequencia = {
+                ts: Date.now(),
+                idProdutoDestino: idProdutoDestino,
+                idRefDestino: idRefDestino,
+                codigosInativosOrigem: codigosInativosOrigem
+            };
+        } catch (e) {}
+        return origCopiarHandler.apply(this, arguments);
+    };
+    btnCopiar._agCopiarWrapped = true;
+}
+
+function configurarJanelasCopiarSequencia() {
+    if (!window.Ext || !window.Ext.ComponentQuery) return;
+    try {
+        var janelas = window.Ext.ComponentQuery.query('window') || [];
+        for (var i = 0; i < janelas.length; i++) {
+            var w = janelas[i];
+            if (w && !w.isDestroyed && !w._agCopiarSemInativosConfigurada && ehJanelaCopiarSequencia(w)) {
+                configurarJanelaCopiarSequencia(w);
+            }
+        }
+    } catch (e) {}
+}
+
 function ehJanelaOperacoesAnteriores(win) {
     if (!win || win.isDestroyed || typeof win.down !== 'function') return false;
     return Boolean(
@@ -7687,6 +8009,110 @@ function hookControllersDeSequenciaDeOperacao() {
             };
             protoDoc.adicionarNovaOperacao._agAutoDescricao = true;
         }
+    }
+
+    // Hook no grid ListViewDeOperacoesEItensDaSequencia para injetar o botao "Corrigir Dependências"
+    if (window.GMF && window.GMF.view && window.GMF.view.dominio && window.GMF.view.dominio.Estoque &&
+        window.GMF.view.dominio.Estoque.SequenciaDeOperacao &&
+        window.GMF.view.dominio.Estoque.SequenciaDeOperacao.ListViewDeOperacoesEItensDaSequencia &&
+        window.GMF.view.dominio.Estoque.SequenciaDeOperacao.ListViewDeOperacoesEItensDaSequencia.prototype) {
+        var seqGridProto = window.GMF.view.dominio.Estoque.SequenciaDeOperacao.ListViewDeOperacoesEItensDaSequencia.prototype;
+        if (!seqGridProto._agSeqGridHooked) {
+            var origSeqInit = seqGridProto.initComponent;
+            seqGridProto.initComponent = function() {
+                var ret = origSeqInit.apply(this, arguments);
+                this.on('afterrender', function() {
+                    configurarGridOperacoesSequencia(this);
+                    var me = this;
+                    setTimeout(function() { configurarGridOperacoesSequencia(me); }, 80);
+                });
+                return ret;
+            };
+            seqGridProto._agSeqGridHooked = true;
+        }
+    }
+
+    // Hook no DTODeProdutoSequenciaOperacao.load para remover inativos automaticamente apos Copiar
+    if (window.GMF && window.GMF.model && window.GMF.model.DTO && window.GMF.model.DTO.Estoque &&
+        window.GMF.model.DTO.Estoque.DTODeProdutoSequenciaOperacao &&
+        typeof window.GMF.model.DTO.Estoque.DTODeProdutoSequenciaOperacao.load === 'function' &&
+        !window.GMF.model.DTO.Estoque.DTODeProdutoSequenciaOperacao._agPosCopiaLoadHooked) {
+        var dtoSeq = window.GMF.model.DTO.Estoque.DTODeProdutoSequenciaOperacao;
+        var origLoad = dtoSeq.load;
+        dtoSeq.load = function(id, cfg) {
+            var info = window._agAguardandoPosCopiaSequencia;
+            if (info && (Date.now() - info.ts < 180000) && cfg && typeof cfg.success === 'function') {
+                var origSuccess = cfg.success;
+                var origScope = cfg.scope || this;
+                var novoCfg = Object.assign({}, cfg);
+                novoCfg.success = function(model, loadOp) {
+                    var infoAtual = window._agAguardandoPosCopiaSequencia;
+                    var prodLoaded = (model && model.data && model.data.IdDoProduto !== undefined && model.data.IdDoProduto !== null)
+                        ? String(model.data.IdDoProduto).trim().toUpperCase()
+                        : '';
+                    var refLoaded = (model && model.data && model.data.IdDaReferencia !== undefined && model.data.IdDaReferencia !== null)
+                        ? String(model.data.IdDaReferencia).trim().toUpperCase()
+                        : '';
+                    var prodAlvo = infoAtual ? String(infoAtual.idProdutoDestino || '').trim().toUpperCase() : '';
+                    var refAlvo = infoAtual ? String(infoAtual.idRefDestino || '').trim().toUpperCase() : '';
+
+                    var corresponde = Boolean(
+                        infoAtual &&
+                        prodAlvo &&
+                        prodLoaded === prodAlvo &&
+                        (!refAlvo || !refLoaded || refLoaded === refAlvo)
+                    );
+
+                    if (!corresponde) {
+                        return origSuccess.apply(origScope, arguments);
+                    }
+
+                    window._agAguardandoPosCopiaSequencia = null;
+                    var res = removerOperacoesInativasDaSequencia(model.data.Operacoes, infoAtual.codigosInativosOrigem);
+                    if (res.linhasRemovidas <= 0) {
+                        return origSuccess.apply(origScope, arguments);
+                    }
+
+                    res.operacoes.forEach(function(op) {
+                        if (op) op.CodigoDaOperacao = op.CodigoDaOperacaoInterno;
+                    });
+                    model.data.Operacoes = res.operacoes;
+                    if (typeof model.Operacoes === 'function') {
+                        try {
+                            var assocStore = model.Operacoes();
+                            if (assocStore && typeof assocStore.loadData === 'function') {
+                                assocStore.loadData(res.operacoes);
+                            }
+                        } catch (e) {}
+                    }
+
+                    var qtdMsg = res.cabecalhosRemovidos > 0 ? res.cabecalhosRemovidos : res.linhasRemovidas;
+                    window._agUltimoAvisoCopiaSemInativos = {
+                        ts: Date.now(),
+                        idProduto: model.data.IdDoProduto,
+                        msg: 'Copia concluida: ' + qtdMsg + (qtdMsg === 1 ? ' operacao inativa ignorada.' : ' operacoes inativas ignoradas.')
+                    };
+
+                    if (typeof model.save === 'function') {
+                        model.save({
+                            timeout: 600000,
+                            callback: function(savedModel, saveOp, ok) {
+                                var finalModel = (ok && savedModel) ? savedModel : model;
+                                if (finalModel && finalModel.data && (!Array.isArray(finalModel.data.Operacoes) || (finalModel.data.Operacoes.length === 0 && res.operacoes.length > 0))) {
+                                    finalModel.data.Operacoes = res.operacoes;
+                                }
+                                origSuccess.call(origScope, finalModel, loadOp);
+                            }
+                        });
+                        return;
+                    }
+                    return origSuccess.call(origScope, model, loadOp);
+                };
+                return origLoad.call(this, id, novoCfg);
+            }
+            return origLoad.apply(this, arguments);
+        };
+        dtoSeq._agPosCopiaLoadHooked = true;
     }
 }
 
@@ -9475,6 +9901,13 @@ function hookJanelaExtJSNovaOperacao() {
                     setTimeout(function() { configurarJanelaOperacoesAnteriores(win); }, 20);
                     setTimeout(function() { configurarJanelaOperacoesAnteriores(win); }, 80);
                 }
+
+                // Pós-show Copiar Sequência de Operações (filtrar inativos)
+                if (ehJanelaCopiarSequencia(win)) {
+                    configurarJanelaCopiarSequencia(win);
+                    setTimeout(function() { configurarJanelaCopiarSequencia(win); }, 20);
+                    setTimeout(function() { configurarJanelaCopiarSequencia(win); }, 80);
+                }
             } catch(e) {}
 
             return ret;
@@ -9893,6 +10326,10 @@ function aplicarPatchesEstruturaisExtJS() {
 
         // N. Janela "Selecionar Operações Anteriores" (Remoção sem vírgula / órfãs)
         configurarJanelasOperacoesAnteriores();
+
+        // O. Toolbar "Corrigir Dependências" e filtro de inativos ao Copiar Sequência
+        configurarGridsOperacoesSequencia();
+        configurarJanelasCopiarSequencia();
     } catch(err) {
         // Silencioso para não gerar exceções não capturadas
     }
