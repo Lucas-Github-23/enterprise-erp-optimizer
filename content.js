@@ -7306,17 +7306,8 @@ function calcularDependenciaAutomaticaOperacao(novaOp, operacoesExistentes, codi
 
 function corrigirDependenciasSequenciaOperacoes(operacoes) {
     var lista = Array.isArray(operacoes) ? operacoes : [];
-    var codigosAtivosMap = {};
-
-    lista.forEach(function(op) {
-        if (!op) return;
-        if (!(op.EhCabecalho === true || op.EhCabecalho == 1)) return;
-        if (op.Status == 2) return;
-        var cod = String(op.CodigoDaOperacaoInterno || op.CodigoDaOperacao || '').trim();
-        if (cod) codigosAtivosMap[cod] = true;
-    });
-
     var alteradas = [];
+
     lista.forEach(function(op) {
         if (!op) return;
         if (!(op.EhCabecalho === true || op.EhCabecalho == 1)) return;
@@ -7327,16 +7318,14 @@ function corrigirDependenciasSequenciaOperacoes(operacoes) {
         var valorAtual = (op.OperacoesAnteriores === null || op.OperacoesAnteriores === undefined)
             ? ''
             : String(op.OperacoesAnteriores);
-        var novoValor = valorAtual;
+        var novoValor = '';
 
         if (codPosto === '022' || codPosto === '023') {
             var depAuto = calcularDependenciaAutomaticaOperacao(op, lista);
             novoValor = depAuto === null ? '' : depAuto;
         } else {
-            var depsValidas = parsearDependenciasOperacao(valorAtual).filter(function(dep) {
-                return Boolean(codigosAtivosMap[dep]) && dep !== codOp;
-            });
-            novoValor = serializarDependenciasOperacao(depsValidas);
+            // Mantem apenas as duas dependencias principais (022 e 023); limpa os demais setores ativos
+            novoValor = '';
         }
 
         if (novoValor !== valorAtual) {
@@ -7793,7 +7782,7 @@ function configurarGridOperacoesSequencia(grid) {
                         xtype: 'button',
                         itemId: 'btnCorrigirDependenciasSequencia',
                         text: 'Corrigir Sequência',
-                        tooltip: 'Normaliza vírgulas, remove dependências órfãs/inativas, move 022/023 fora de ordem para o final (inativando os antigos) e vincula 022 ao primeiro item ativo e 023 ao 022',
+                        tooltip: 'Limpa as dependências dos demais setores ativos, mantém apenas 022 (primeiro item ativo) e 023 (022 ou primeiro item ativo), e move 022/023 fora de ordem para o final',
                         cls: 'ag-btn-extjs ag-btn-destaque-csv',
                         handler: function() {
                             var modelData = obterModelDataOperacoesPorGrid(grid);
