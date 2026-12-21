@@ -8401,10 +8401,129 @@ function atualizarOperacoesAtivasNaListaSequencia(grid) {
     dispararProximos();
 }
 
+function mapearCampoOrdenacaoListaSequencia(prop) {
+    var campo = (prop === null || prop === undefined) ? '' : String(prop).trim();
+    if (!campo) return null;
+    var mapa = {
+        IDReferenciaProduto: 'IdDoProduto',
+        ID: 'IdDoProduto',
+        IDCompleto: 'IdDoProduto',
+        IDNomeProduto: 'NomeProduto',
+        NumeroCompletoDocumento: 'ChaveFatoDocumento',
+        NumeroItemESubItem: 'NumeroDoItem',
+        IdDoProduto: 'IdDoProduto',
+        IdDaReferencia: 'IdDaReferencia',
+        NomeProduto: 'NomeProduto',
+        OpcaoPcp: 'OpcaoPcp',
+        ChaveFatoDocumento: 'ChaveFatoDocumento',
+        NumeroDoItem: 'NumeroDoItem',
+        NumeroDoSubItem: 'NumeroDoSubItem'
+    };
+    return Object.prototype.hasOwnProperty.call(mapa, campo) ? mapa[campo] : null;
+}
+
+function configurarOrdenacaoListaSequencia(grid) {
+    if (!grid || grid.isDestroyed) return;
+    var store = typeof grid.getStore === 'function' ? grid.getStore() : grid.store;
+    if (!store) return;
+
+    // 1. Mapeia sorters enviados ao servidor (proxy.encodeSorters) para campos EF reais
+    //    evitando erro LINQ "The method 'Skip' is only supported for sorted input"
+    var proxy = store.proxy || (typeof store.getProxy === 'function' ? store.getProxy() : null);
+    if (proxy && typeof proxy.encodeSorters === 'function' && !proxy._agSeqEncodeSortersHooked) {
+        var origEncodeSorters = proxy.encodeSorters;
+        proxy.encodeSorters = function(sorters) {
+            var lista = Array.isArray(sorters) ? sorters : [];
+            var clonados = lista.map(function(s) {
+                var prop = s && (s.property || (typeof s.getProperty === 'function' ? s.getProperty() : ''));
+                var dir = (s && (s.direction || (typeof s.getDirection === 'function' ? s.getDirection() : 'ASC'))) || 'ASC';
+                var mapped = mapearCampoOrdenacaoListaSequencia(prop) || 'IdDoProduto';
+                return {
+                    property: mapped,
+                    direction: dir,
+                    getProperty: function() { return mapped; },
+                    getDirection: function() { return dir; }
+                };
+            });
+            return origEncodeSorters.call(this, clonados);
+        };
+        proxy._agSeqEncodeSortersHooked = true;
+    }
+
+    // 2. Campos calculados sem mapeamento EF (ex.: Descricao / Operacoes) ordenam localmente na pagina
+    if (typeof store.sort === 'function' && !store._agListaSeqSortHooked) {
+        var origSort = store.sort;
+        store.sort = function(sorters, direction) {
+            var prop = null;
+            var dir = 'ASC';
+            if (typeof sorters === 'string') {
+                prop = sorters;
+                dir = direction || 'ASC';
+            } else if (Array.isArray(sorters) && sorters.length > 0 && sorters[0]) {
+                prop = sorters[0].property;
+                dir = sorters[0].direction || direction || 'ASC';
+            } else if (sorters && typeof sorters === 'object') {
+                prop = sorters.property;
+                dir = sorters.direction || direction || 'ASC';
+            }
+
+            if (prop && mapearCampoOrdenacaoListaSequencia(prop) === null && this.data && typeof this.data.sortBy === 'function') {
+                var dirNorm = String(dir || 'ASC').toUpperCase() === 'DESC' ? 'DESC' : 'ASC';
+                var mult = dirNorm === 'DESC' ? -1 : 1;
+                var cmpFn = function(r1, r2) {
+                    var sA = String((r1 && (typeof r1.get === 'function' ? r1.get(prop) : (r1.data && r1.data[prop]))) || '').trim();
+                    var sB = String((r2 && (typeof r2.get === 'function' ? r2.get(prop) : (r2.data && r2.data[prop]))) || '').trim();
+                    if (!sA && !sB) return 0;
+                    if (!sA) return 1;
+                    if (!sB) return -1;
+                    return compararStringsNaturaisManutencao(sA, sB) * mult;
+                };
+
+                try {
+                    if (this.sorters && typeof this.sorters.clear === 'function' && typeof this.decodeSorters === 'function') {
+                        this.sorters.clear();
+                        this.sorters.addAll(this.decodeSorters([{ property: prop, direction: dirNorm }]));
+                    }
+                } catch (e) {}
+
+                if (this.snapshot && typeof this.snapshot.sortBy === 'function') {
+                    this.snapshot.sortBy(cmpFn);
+                }
+                this.data.sortBy(cmpFn);
+
+                if (typeof this.fireEvent === 'function') {
+                    this.fireEvent('datachanged', this);
+                    this.fireEvent('refresh', this);
+                }
+
+                try {
+                    var cols = (grid.headerCt && typeof grid.headerCt.getGridColumns === 'function')
+                        ? grid.headerCt.getGridColumns()
+                        : (grid.columns || []);
+                    cols.forEach(function(col) {
+                        if (!col || typeof col.setSortState !== 'function') return;
+                        if (col.dataIndex === prop) {
+                            col.setSortState(dirNorm, false, true);
+                        } else if (col.sortState) {
+                            col.setSortState(null, true, true);
+                        }
+                    });
+                } catch (e) {}
+                return;
+            }
+
+            return origSort.apply(this, arguments);
+        };
+        store._agListaSeqSortHooked = true;
+    }
+}
+
 function configurarListViewSequenciaDeOperacao(grid) {
     if (!grid || grid.isDestroyed || !isListViewSequenciaOperacao(grid)) return;
     var store = typeof grid.getStore === 'function' ? grid.getStore() : grid.store;
     if (!store) return;
+
+    configurarOrdenacaoListaSequencia(grid);
 
     if (!store._agListaSeqAtivasHooked && typeof store.on === 'function') {
         store.on('load', function() {

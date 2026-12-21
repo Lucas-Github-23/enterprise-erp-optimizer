@@ -1,5 +1,6 @@
 <!DOCTYPE html>
 <html lang="pt-BR">
+
 <head>
     <meta charset="UTF-8">
     <style>
@@ -72,9 +73,9 @@
             gap: 7px;
         }
 
-        .label { 
-            font-size: 12px; 
-            font-weight: 600; 
+        .label {
+            font-size: 12px;
+            font-weight: 600;
             color: var(--text-main);
         }
 
@@ -142,49 +143,52 @@
         }
 
         /* Toggle Switch */
-        .switch { 
-            position: relative; 
-            display: inline-block; 
-            width: 36px; 
-            height: 20px; 
+        .switch {
+            position: relative;
+            display: inline-block;
+            width: 36px;
+            height: 20px;
             flex-shrink: 0;
         }
 
-        .switch input { 
-            opacity: 0; 
-            width: 0; 
-            height: 0; 
+        .switch input {
+            opacity: 0;
+            width: 0;
+            height: 0;
             margin: 0;
         }
 
-        .slider { 
-            position: absolute; 
-            cursor: pointer; 
-            top: 0; left: 0; right: 0; bottom: 0; 
-            background-color: var(--toggle-off); 
-            transition: 0.3s cubic-bezier(0.4, 0, 0.2, 1); 
-            border-radius: 99px; 
+        .slider {
+            position: absolute;
+            cursor: pointer;
+            top: 0;
+            left: 0;
+            right: 0;
+            bottom: 0;
+            background-color: var(--toggle-off);
+            transition: 0.3s cubic-bezier(0.4, 0, 0.2, 1);
+            border-radius: 99px;
         }
 
-        .slider:before { 
-            position: absolute; 
-            content: ""; 
-            height: 16px; 
-            width: 16px; 
-            left: 2px; 
-            bottom: 2px; 
-            background-color: #fff; 
-            transition: 0.3s cubic-bezier(0.4, 0, 0.2, 1); 
-            border-radius: 50%; 
+        .slider:before {
+            position: absolute;
+            content: "";
+            height: 16px;
+            width: 16px;
+            left: 2px;
+            bottom: 2px;
+            background-color: #fff;
+            transition: 0.3s cubic-bezier(0.4, 0, 0.2, 1);
+            border-radius: 50%;
             box-shadow: 0 1px 2px rgba(0, 0, 0, 0.2);
         }
 
-        input:checked + .slider { 
-            background-color: var(--toggle-on); 
+        input:checked+.slider {
+            background-color: var(--toggle-on);
         }
 
-        input:checked + .slider:before { 
-            transform: translateX(16px); 
+        input:checked+.slider:before {
+            transform: translateX(16px);
         }
 
         /* Botões secundários e de perigo */
@@ -199,6 +203,7 @@
             cursor: pointer;
             transition: background-color 0.15s, border-color 0.15s;
         }
+
         .btn-secundario:hover {
             background-color: #e2e8f0;
             border-color: #94a3b8;
@@ -215,6 +220,7 @@
             cursor: pointer;
             transition: background-color 0.15s;
         }
+
         .btn-perigo:hover {
             background-color: #b91c1c;
         }
@@ -229,10 +235,12 @@
             box-sizing: border-box;
             transition: border-color 0.15s, background-color 0.15s;
         }
+
         .card-op-bloqueada:hover {
             border-color: #fca5a5;
             background-color: #fef2f2;
         }
+
         .op-tag-orp {
             font-size: 11px;
             font-weight: 700;
@@ -241,6 +249,7 @@
             padding: 1px 5px;
             border-radius: 4px;
         }
+
         .op-tag-item {
             font-size: 10px;
             font-weight: 600;
@@ -250,6 +259,7 @@
             border-radius: 4px;
             margin-left: 4px;
         }
+
         .op-produto-titulo {
             font-size: 11px;
             font-weight: 600;
@@ -259,6 +269,7 @@
             overflow: hidden;
             text-overflow: ellipsis;
         }
+
         .op-detalhes-sub {
             display: flex;
             justify-content: space-between;
@@ -267,6 +278,7 @@
             color: #64748b;
             margin-top: 3px;
         }
+
         .btn-desbloquear-item {
             background: #ffffff;
             border: 1px solid #cbd5e1;
@@ -278,6 +290,7 @@
             cursor: pointer;
             transition: all 0.15s;
         }
+
         .btn-desbloquear-item:hover {
             background: #15428b;
             color: #ffffff;
@@ -287,18 +300,20 @@
         #containerListaMRP::-webkit-scrollbar {
             width: 5px;
         }
+
         #containerListaMRP::-webkit-scrollbar-thumb {
             background-color: #cbd5e1;
             border-radius: 99px;
         }
     </style>
 </head>
+
 <body>
     <div class="header">
         <h3>ERP Optimizer PRO</h3>
-        <span class="badge-version" id="badgeVersion">v1.9.4</span>
+        <span class="badge-version" id="badgeVersion">v1.9.5</span>
     </div>
-    
+
     <div class="control-group">
         <span class="label">Modo Liberação de OP</span>
         <label class="switch">
@@ -347,7 +362,8 @@
             </div>
         </div>
 
-        <div id="containerListaMRP" style="display: none; max-height: 220px; overflow-y: auto; margin-top: 8px; padding-top: 8px; border-top: 1px dashed var(--border-color);">
+        <div id="containerListaMRP"
+            style="display: none; max-height: 220px; overflow-y: auto; margin-top: 8px; padding-top: 8px; border-top: 1px dashed var(--border-color);">
             <!-- Lista de cards renderizada via JS -->
         </div>
     </div>
@@ -357,7 +373,8 @@
             Finalizar Selecionadas em Lote
         </button>
     </div>
-    
+
     <script src="popup.js"></script>
 </body>
+
 </html>
