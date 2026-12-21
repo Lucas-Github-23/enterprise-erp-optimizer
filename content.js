@@ -7507,6 +7507,61 @@ function analisarReordenacaoFinalSequencia(operacoes) {
     };
 }
 
+function obterValorNaoVazio(a, b, fallback) {
+    if (a !== undefined && a !== null && String(a).trim() !== '') return a;
+    if (b !== undefined && b !== null && String(b).trim() !== '') return b;
+    return fallback;
+}
+
+function limparDependenciasAntesDeInativar(operacoes, opsParaInativar) {
+    var lista = Array.isArray(operacoes) ? operacoes : [];
+    var codigosSet = {};
+    (opsParaInativar || []).forEach(function(op) {
+        if (!op) return;
+        var c = String(obterValorNaoVazio(op.CodigoDaOperacaoInterno, op.CodigoDaOperacao, '')).trim();
+        if (c) codigosSet[c] = true;
+    });
+
+    var alterou = false;
+    lista.forEach(function(op) {
+        if (!op || !(op.EhCabecalho === true || op.EhCabecalho == 1)) return;
+        if (op.Status == 2) return;
+        var codOp = String(obterValorNaoVazio(op.CodigoDaOperacaoInterno, op.CodigoDaOperacao, '')).trim();
+        var atual = (op.OperacoesAnteriores === null || op.OperacoesAnteriores === undefined)
+            ? ''
+            : String(op.OperacoesAnteriores);
+        if (!atual.trim()) return;
+
+        if (codOp && codigosSet[codOp]) {
+            op.OperacoesAnteriores = '';
+            alterou = true;
+            return;
+        }
+
+        var deps = parsearDependenciasOperacao(atual);
+        var temRef = deps.some(function(d) { return Boolean(codigosSet[d]); });
+        if (temRef) {
+            var filtradas = deps.filter(function(d) { return !codigosSet[d]; });
+            op.OperacoesAnteriores = serializarDependenciasOperacao(filtradas);
+            alterou = true;
+        }
+    });
+
+    return { alterou: alterou };
+}
+
+function obterModelOperacoesPorGrid(grid) {
+    if (!grid) return null;
+    var curr = grid;
+    for (var step = 0; step < 8 && curr; step++) {
+        if (curr.config && curr.config.model) {
+            return curr.config.model;
+        }
+        curr = typeof curr.up === 'function' ? curr.up() : null;
+    }
+    return null;
+}
+
 function aplicarReordenacaoFinalSequencia(operacoes, plano, modelData) {
     var lista = Array.isArray(operacoes) ? operacoes : [];
     var pl = plano || analisarReordenacaoFinalSequencia(lista);
@@ -7558,13 +7613,11 @@ function aplicarReordenacaoFinalSequencia(operacoes, plano, modelData) {
         var novoCod = String(maxCodigo);
         var oldCod = String(tpl.CodigoDaOperacaoInterno || tpl.CodigoDaOperacao || '').trim();
 
-        var opcaoPcp = tpl.OpcaoPcp || md.OpcaoPcp || '';
-        var idProd = tpl.IdDoProduto || md.IdDoProduto || '';
-        var idRef = (tpl.IdDaReferencia !== undefined && tpl.IdDaReferencia !== null && tpl.IdDaReferencia !== '')
-            ? tpl.IdDaReferencia
-            : (md.IdDaReferencia !== undefined && md.IdDaReferencia !== null ? md.IdDaReferencia : '');
-        var idNomeProd = tpl.IDNomeProduto || md.IDNomeProduto || '';
-        var idItemRef = tpl.IDDoItemEReferencia || md.IDDoItemEReferencia || (idProd ? (idProd + '.' + idRef) : '');
+        var opcaoPcp = obterValorNaoVazio(tpl.OpcaoPcp, md.OpcaoPcp, '0');
+        var idProd = obterValorNaoVazio(tpl.IdDoProduto, md.IdDoProduto, '');
+        var idRef = obterValorNaoVazio(tpl.IdDaReferencia, md.IdDaReferencia, '');
+        var idNomeProd = obterValorNaoVazio(tpl.IDNomeProduto, md.IDNomeProduto, '');
+        var idItemRef = obterValorNaoVazio(tpl.IDDoItemEReferencia, md.IDDoItemEReferencia, (idProd ? (idProd + '.' + idRef) : ''));
         var desc = tpl.Descricao || '';
 
         var novaOp = {
@@ -7620,6 +7673,10 @@ function aplicarReordenacaoFinalSequencia(operacoes, plano, modelData) {
 function inativarOperacoesSequenciaNoServidor(opsPersistidas, modelData, onSuccess, onFailure) {
     var fila = (opsPersistidas || []).filter(function(op) {
         return op && op.CodigoDaOperacao && String(op.CodigoDaOperacao).trim() !== '' && op.Status != 2;
+    }).slice();
+    // Inativa de tras para frente (ex.: 023 antes de 022) para respeitar eventuais vinculos no banco
+    fila.sort(function(a, b) {
+        return obterNumeroCodigoOperacao(b) - obterNumeroCodigoOperacao(a);
     });
     if (fila.length === 0) {
         if (typeof onSuccess === 'function') onSuccess();
@@ -7630,6 +7687,9 @@ function inativarOperacoesSequenciaNoServidor(opsPersistidas, modelData, onSucce
         if (typeof onFailure === 'function') onFailure('Ext.Ajax indisponivel.');
         return;
     }
+
+    var idDocInt = parseInt(String(obterValorNaoVazio(modelData && modelData.IDDoDocumento, 0, 0)), 10);
+    if (isNaN(idDocInt)) idDocInt = 0;
 
     var idx = 0;
     function executarProxima() {
@@ -7644,17 +7704,15 @@ function inativarOperacoesSequenciaNoServidor(opsPersistidas, modelData, onSucce
             url: 'SequenciaDeOperacao/AtivarOuInativarOperacao',
             method: 'POST',
             params: {
-                idProduto: op.IdDoProduto || (modelData && modelData.IdDoProduto) || '',
-                idReferencia: (op.IdDaReferencia !== undefined && op.IdDaReferencia !== null && op.IdDaReferencia !== '')
-                    ? op.IdDaReferencia
-                    : ((modelData && modelData.IdDaReferencia) || ''),
-                opcaoPcp: op.OpcaoPcp || (modelData && modelData.OpcaoPcp) || '',
-                codigoOperacao: op.CodigoDaOperacao,
-                idDoDocumento: modelData ? modelData.IDDoDocumento : undefined
+                idProduto: String(obterValorNaoVazio(op.IdDoProduto, modelData && modelData.IdDoProduto, '')),
+                idReferencia: String(obterValorNaoVazio(op.IdDaReferencia, modelData && modelData.IdDaReferencia, '')),
+                opcaoPcp: String(obterValorNaoVazio(op.OpcaoPcp, modelData && modelData.OpcaoPcp, '0')),
+                codigoOperacao: String(op.CodigoDaOperacao),
+                idDoDocumento: idDocInt
             },
             success: function(resp) {
                 try {
-                    var json = window.Ext.decode(resp.responseText);
+                    var json = window.Ext.decode ? window.Ext.decode(resp.responseText) : JSON.parse(resp.responseText);
                     if (json && json.success) {
                         op.Status = json.novoStatus || 2;
                         executarProxima();
@@ -7669,9 +7727,18 @@ function inativarOperacoesSequenciaNoServidor(opsPersistidas, modelData, onSucce
                     }
                 }
             },
-            failure: function() {
+            failure: function(resp) {
+                var detalhes = '';
+                try {
+                    if (resp && resp.status) detalhes += ' (HTTP ' + resp.status + ')';
+                    if (resp && resp.responseText) {
+                        var parsed = window.Ext.decode ? window.Ext.decode(resp.responseText) : JSON.parse(resp.responseText);
+                        var msgSrv = parsed && (parsed.message || parsed.Message);
+                        if (msgSrv) detalhes += ': ' + msgSrv;
+                    }
+                } catch (e) {}
                 if (typeof onFailure === 'function') {
-                    onFailure('Falha de rede ao inativar a operacao ' + op.CodigoDaOperacao + '.');
+                    onFailure('Falha ao inativar a operacao ' + op.CodigoDaOperacao + detalhes + '.');
                 }
             }
         });
@@ -7854,29 +7921,65 @@ function configurarGridOperacoesSequencia(grid) {
                                         : null;
                                     if (mask) mask.show();
 
-                                    inativarOperacoesSequenciaNoServidor(
-                                        plano.paraInativar,
-                                        modelData,
-                                        function() {
-                                            if (mask) mask.hide();
-                                            var resReord = aplicarReordenacaoFinalSequencia(ops, plano, modelData);
-                                            if (stAtual && typeof stAtual.loadData === 'function') {
-                                                stAtual.loadData(ops);
+                                    function executarInativacaoEReordenacao() {
+                                        inativarOperacoesSequenciaNoServidor(
+                                            plano.paraInativar,
+                                            modelData,
+                                            function() {
+                                                if (mask) mask.hide();
+                                                var resReord = aplicarReordenacaoFinalSequencia(ops, plano, modelData);
+                                                if (stAtual && typeof stAtual.loadData === 'function') {
+                                                    stAtual.loadData(ops);
+                                                }
+                                                var viewReord = typeof grid.getView === 'function' ? grid.getView() : null;
+                                                if (viewReord && typeof viewReord.refresh === 'function') viewReord.refresh();
+                                                if (lbl && typeof lbl.setText === 'function') {
+                                                    lbl.setText('Sequencia reorganizada (' + plano.paraInativar.length + ' inativada(s), ' + resReord.criadas.length + ' recriada(s)) e dependencias corrigidas. Clique em Salvar para gravar.');
+                                                }
+                                            },
+                                            function(erroMsg) {
+                                                if (mask) mask.hide();
+                                                if (lbl && typeof lbl.setText === 'function') lbl.setText(erroMsg);
+                                                if (window.Ext.Msg && typeof window.Ext.Msg.alert === 'function') {
+                                                    window.Ext.Msg.alert('Corrigir Sequência', erroMsg);
+                                                }
                                             }
-                                            var viewReord = typeof grid.getView === 'function' ? grid.getView() : null;
-                                            if (viewReord && typeof viewReord.refresh === 'function') viewReord.refresh();
-                                            if (lbl && typeof lbl.setText === 'function') {
-                                                lbl.setText('Sequencia reorganizada (' + plano.paraInativar.length + ' inativada(s), ' + resReord.criadas.length + ' recriada(s)) e dependencias corrigidas. Clique em Salvar para gravar.');
+                                        );
+                                    }
+
+                                    var resLimpeza = limparDependenciasAntesDeInativar(ops, plano.paraInativar);
+                                    var modelObj = obterModelOperacoesPorGrid(grid);
+                                    if (resLimpeza.alterou && modelObj && typeof modelObj.save === 'function') {
+                                        ops.forEach(function(op) {
+                                            if (op && (op.CodigoDaOperacao === null || op.CodigoDaOperacao === undefined || String(op.CodigoDaOperacao).trim() === '')) {
+                                                op.CodigoDaOperacao = op.CodigoDaOperacaoInterno;
                                             }
-                                        },
-                                        function(erroMsg) {
-                                            if (mask) mask.hide();
-                                            if (lbl && typeof lbl.setText === 'function') lbl.setText(erroMsg);
-                                            if (window.Ext.Msg && typeof window.Ext.Msg.alert === 'function') {
-                                                window.Ext.Msg.alert('Corrigir Sequência', erroMsg);
-                                            }
+                                        });
+                                        if (typeof modelObj.Operacoes === 'function') {
+                                            try {
+                                                var assoc = modelObj.Operacoes();
+                                                if (assoc && typeof assoc.loadData === 'function') {
+                                                    assoc.loadData(ops);
+                                                }
+                                            } catch (e) {}
                                         }
-                                    );
+                                        modelObj.save({
+                                            timeout: 600000,
+                                            success: function() {
+                                                executarInativacaoEReordenacao();
+                                            },
+                                            failure: function() {
+                                                if (mask) mask.hide();
+                                                var msgSave = 'Nao foi possivel limpar as dependencias antes de inativar.';
+                                                if (lbl && typeof lbl.setText === 'function') lbl.setText(msgSave);
+                                                if (window.Ext.Msg && typeof window.Ext.Msg.alert === 'function') {
+                                                    window.Ext.Msg.alert('Corrigir Sequência', msgSave);
+                                                }
+                                            }
+                                        });
+                                    } else {
+                                        executarInativacaoEReordenacao();
+                                    }
                                 });
                             }
                         }

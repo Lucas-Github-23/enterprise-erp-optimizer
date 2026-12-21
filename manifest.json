@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Enterprise ERP Runtime Optimizer",
-  "version": "1.9.2",
+  "version": "1.9.3",
   "description": "Otimizador de performance, estabilidade e automacao de fluxos operacionais para sistemas ERP legados baseados em ExtJS 4.",
   "permissions": ["activeTab", "scripting", "storage"],
   "action": {
