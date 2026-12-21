@@ -7641,6 +7641,7 @@ function inativarOperacoesSequenciaNoServidor(opsPersistidas, modelData, onSucce
     var idx = 0;
     function executarProxima() {
         if (idx >= fila.length) {
+            invalidarCacheOperacoesAtivasLista();
             if (typeof onSuccess === 'function') onSuccess();
             return;
         }
@@ -7955,6 +7956,208 @@ function configurarGridsOperacoesSequencia() {
         var grids = window.Ext.ComponentQuery.query('ListViewDeOperacoesEItensDaSequencia, [itemid=listaDeOperacoesItem], [itemid=listaDeOperacoesItemPorDocumento]') || [];
         for (var i = 0; i < grids.length; i++) {
             configurarGridOperacoesSequencia(grids[i]);
+        }
+    } catch (e) {}
+}
+
+var AG_CACHE_OPS_ATIVAS_LISTA = {};
+var AG_CACHE_OPS_ATIVAS_TTL_MS = 30000;
+
+function invalidarCacheOperacoesAtivasLista() {
+    AG_CACHE_OPS_ATIVAS_LISTA = {};
+}
+
+function formatarDescricaoOperacoesAtivas(operacoes) {
+    if (!Array.isArray(operacoes)) return null;
+    var ativas = operacoes.filter(function(op) {
+        if (!op) return false;
+        if (!(op.EhCabecalho === true || op.EhCabecalho == 1)) return false;
+        return op.Status != 2;
+    }).slice();
+
+    ativas.sort(function(a, b) {
+        return obterNumeroCodigoOperacao(a) - obterNumeroCodigoOperacao(b);
+    });
+
+    var nomes = [];
+    for (var i = 0; i < ativas.length; i++) {
+        var op = ativas[i];
+        var desc = (op.Descricao !== null && op.Descricao !== undefined) ? String(op.Descricao).trim() : '';
+        if (!desc && op.IDNomePostoDeTrabalho) {
+            desc = extrairNomeDoPosto(String(op.IDNomePostoDeTrabalho));
+        }
+        if (desc) nomes.push(desc);
+    }
+    return nomes.join(';');
+}
+
+function isListViewSequenciaOperacao(grid) {
+    if (!grid || grid.isDestroyed) return false;
+    try {
+        var xtype = grid.xtype || '';
+        if (xtype === 'ListViewDeSequenciaDeOperacao' || xtype === 'ListViewDeSequenciaDeOperacaoPorDocumento') return true;
+        if (typeof grid.isXType === 'function' && (grid.isXType('ListViewDeSequenciaDeOperacao') || grid.isXType('ListViewDeSequenciaDeOperacaoPorDocumento'))) return true;
+        var itemId = grid.itemId || grid.itemid || '';
+        if (itemId === 'ListViewDeSequenciaDeOperacao' || itemId === 'ListViewDeSequenciaDeOperacaoPorDocumento') return true;
+        var store = typeof grid.getStore === 'function' ? grid.getStore() : grid.store;
+        var url = (store && store.proxy && store.proxy.url) ? String(store.proxy.url) : '';
+        if (url.indexOf('SequenciaDeOperacao/Listar') !== -1 || url.indexOf('SequenciaDeOperacaoPorDocumento/Listar') !== -1) return true;
+    } catch (e) {}
+    return false;
+}
+
+function obterEndpointDetalheSequenciaLista(grid) {
+    if (!grid) return 'SequenciaDeOperacao/ObterPorId';
+    var xtype = grid.xtype || '';
+    var itemId = grid.itemId || grid.itemid || '';
+    var store = typeof grid.getStore === 'function' ? grid.getStore() : grid.store;
+    var url = (store && store.proxy && store.proxy.url) ? String(store.proxy.url) : '';
+    var ehPorDoc = (
+        xtype === 'ListViewDeSequenciaDeOperacaoPorDocumento' ||
+        itemId === 'ListViewDeSequenciaDeOperacaoPorDocumento' ||
+        (typeof grid.isXType === 'function' && grid.isXType('ListViewDeSequenciaDeOperacaoPorDocumento')) ||
+        url.indexOf('SequenciaDeOperacaoPorDocumento/') !== -1
+    );
+    return ehPorDoc ? 'SequenciaDeOperacaoPorDocumento/ObterPorId' : 'SequenciaDeOperacao/ObterPorId';
+}
+
+function atualizarOperacoesAtivasNaListaSequencia(grid) {
+    if (!grid || grid.isDestroyed || !isListViewSequenciaOperacao(grid)) return;
+    var store = typeof grid.getStore === 'function' ? grid.getStore() : grid.store;
+    if (!store) return;
+
+    var records = (store.data && store.data.items)
+        ? store.data.items
+        : (typeof store.getRange === 'function' ? store.getRange() : []);
+    if (!records || records.length === 0) return;
+
+    var token = (store._agSeqAtivasToken || 0) + 1;
+    store._agSeqAtivasToken = token;
+
+    var urlDetalhe = obterEndpointDetalheSequenciaLista(grid);
+    var view = typeof grid.getView === 'function' ? grid.getView() : null;
+    var agora = Date.now();
+    var pendentes = [];
+    var houveMudanca = false;
+
+    for (var i = 0; i < records.length; i++) {
+        var rec = records[i];
+        if (!rec || !rec.data) continue;
+        var rawId = (typeof rec.get === 'function') ? rec.get('ID') : rec.data.ID;
+        var idStr = (rawId === null || rawId === undefined) ? '' : String(rawId).trim();
+        if (!idStr) continue;
+
+        var cacheKey = urlDetalhe + '|' + idStr;
+        var cached = AG_CACHE_OPS_ATIVAS_LISTA[cacheKey];
+        if (cached && (agora - cached.ts < AG_CACHE_OPS_ATIVAS_TTL_MS)) {
+            if (cached.desc !== null && rec.data.Descricao !== cached.desc) {
+                rec.data.Descricao = cached.desc;
+                houveMudanca = true;
+                if (view && typeof view.refreshNode === 'function') {
+                    try { view.refreshNode(i); } catch (e) {}
+                }
+            }
+        } else {
+            pendentes.push({ rec: rec, id: idStr, cacheKey: cacheKey, rowIndex: i });
+        }
+    }
+
+    if (pendentes.length === 0) {
+        if (houveMudanca && view && typeof view.refresh === 'function') {
+            try { view.refresh(); } catch (e) {}
+        }
+        return;
+    }
+
+    if (!window.Ext || !window.Ext.Ajax || typeof window.Ext.Ajax.request !== 'function') {
+        return;
+    }
+
+    var maxConcorrencia = 4;
+    var emAndamento = 0;
+    var idxFila = 0;
+
+    function finalizarItem() {
+        emAndamento--;
+        if (grid.isDestroyed || store._agSeqAtivasToken !== token) return;
+        if (idxFila < pendentes.length) {
+            dispararProximos();
+        } else if (emAndamento === 0 && houveMudanca && view && typeof view.refresh === 'function') {
+            try { view.refresh(); } catch (e) {}
+        }
+    }
+
+    function dispararProximos() {
+        while (emAndamento < maxConcorrencia && idxFila < pendentes.length) {
+            (function(item) {
+                emAndamento++;
+                window.Ext.Ajax.request({
+                    url: urlDetalhe,
+                    method: 'GET',
+                    params: { id: item.id },
+                    timeout: 30000,
+                    success: function(resp) {
+                        try {
+                            if (grid.isDestroyed || store._agSeqAtivasToken !== token) {
+                                return;
+                            }
+                            var json = (window.Ext.decode ? window.Ext.decode(resp.responseText) : JSON.parse(resp.responseText));
+                            var ent = json && (json.Entidade || json.entidade);
+                            var ops = ent && (ent.Operacoes || ent.operacoes);
+                            var descAtiva = formatarDescricaoOperacoesAtivas(ops);
+                            if (descAtiva !== null) {
+                                AG_CACHE_OPS_ATIVAS_LISTA[item.cacheKey] = { desc: descAtiva, ts: Date.now() };
+                                if (item.rec && item.rec.data && item.rec.data.Descricao !== descAtiva) {
+                                    item.rec.data.Descricao = descAtiva;
+                                    houveMudanca = true;
+                                    if (view && typeof view.refreshNode === 'function') {
+                                        try { view.refreshNode(item.rowIndex); } catch (e) {}
+                                    }
+                                }
+                            }
+                        } catch (e) {}
+                        finally {
+                            finalizarItem();
+                        }
+                    },
+                    failure: function() {
+                        finalizarItem();
+                    }
+                });
+            })(pendentes[idxFila++]);
+        }
+    }
+
+    dispararProximos();
+}
+
+function configurarListViewSequenciaDeOperacao(grid) {
+    if (!grid || grid.isDestroyed || !isListViewSequenciaOperacao(grid)) return;
+    var store = typeof grid.getStore === 'function' ? grid.getStore() : grid.store;
+    if (!store) return;
+
+    if (!store._agListaSeqAtivasHooked && typeof store.on === 'function') {
+        store.on('load', function() {
+            atualizarOperacoesAtivasNaListaSequencia(grid);
+        });
+        store._agListaSeqAtivasHooked = true;
+    }
+
+    var count = typeof store.getCount === 'function'
+        ? store.getCount()
+        : ((store.data && store.data.items) ? store.data.items.length : 0);
+    if (count > 0 && !grid._agListaSeqAtivasInicializado) {
+        grid._agListaSeqAtivasInicializado = true;
+        atualizarOperacoesAtivasNaListaSequencia(grid);
+    }
+}
+
+function configurarListViewsSequenciaDeOperacao() {
+    if (!window.Ext || !window.Ext.ComponentQuery) return;
+    try {
+        var grids = window.Ext.ComponentQuery.query('ListViewDeSequenciaDeOperacao, ListViewDeSequenciaDeOperacaoPorDocumento') || [];
+        for (var i = 0; i < grids.length; i++) {
+            configurarListViewSequenciaDeOperacao(grids[i]);
         }
     } catch (e) {}
 }
@@ -8500,6 +8703,7 @@ function hookControllersDeSequenciaDeOperacao() {
                         model.save({
                             timeout: 600000,
                             callback: function(savedModel, saveOp, ok) {
+                                invalidarCacheOperacoesAtivasLista();
                                 var finalModel = (ok && savedModel) ? savedModel : model;
                                 if (finalModel && finalModel.data && (!Array.isArray(finalModel.data.Operacoes) || (finalModel.data.Operacoes.length === 0 && res.operacoes.length > 0))) {
                                     finalModel.data.Operacoes = res.operacoes;
@@ -8516,6 +8720,40 @@ function hookControllersDeSequenciaDeOperacao() {
             return origLoad.apply(this, arguments);
         };
         dtoSeq._agPosCopiaLoadHooked = true;
+    }
+
+    // Hook nas listagens ListViewDeSequenciaDeOperacao e ListViewDeSequenciaDeOperacaoPorDocumento
+    // para exibir somente operacoes ativas na coluna "Operações"
+    if (window.GMF && window.GMF.view && window.GMF.view.dominio && window.GMF.view.dominio.Estoque) {
+        var estViews = window.GMF.view.dominio.Estoque;
+        var listaProtos = [
+            estViews.SequenciaDeOperacao && estViews.SequenciaDeOperacao.ListViewDeSequenciaDeOperacao && estViews.SequenciaDeOperacao.ListViewDeSequenciaDeOperacao.prototype,
+            estViews.SequenciaDeOperacaoPorDocumento && estViews.SequenciaDeOperacaoPorDocumento.ListViewDeSequenciaDeOperacaoPorDocumento && estViews.SequenciaDeOperacaoPorDocumento.ListViewDeSequenciaDeOperacaoPorDocumento.prototype
+        ];
+        listaProtos.forEach(function(lp) {
+            if (!lp || lp._agListaAtivasGridHooked) return;
+            var origListaInit = lp.initComponent;
+            lp.initComponent = function() {
+                var ret = origListaInit.apply(this, arguments);
+                configurarListViewSequenciaDeOperacao(this);
+                this.on('afterrender', function() {
+                    configurarListViewSequenciaDeOperacao(this);
+                });
+                return ret;
+            };
+            lp._agListaAtivasGridHooked = true;
+        });
+    }
+
+    // Invalidacao automatica de cache quando qualquer operacao de SequenciaDeOperacao concluir no servidor
+    if (window.Ext && window.Ext.Ajax && typeof window.Ext.Ajax.on === 'function' && !window.Ext.Ajax._agCacheSeqInvalidHooked) {
+        window.Ext.Ajax.on('requestcomplete', function(conn, resp, opts) {
+            var u = (opts && opts.url) ? String(opts.url) : '';
+            if (/SequenciaDeOperacao(PorDocumento)?\/(Editar|Novo|Excluir|Copiar|AtivarOuInativarOperacao)/i.test(u)) {
+                invalidarCacheOperacoesAtivasLista();
+            }
+        });
+        window.Ext.Ajax._agCacheSeqInvalidHooked = true;
     }
 }
 
@@ -10730,9 +10968,10 @@ function aplicarPatchesEstruturaisExtJS() {
         // N. Janela "Selecionar Operações Anteriores" (Remoção sem vírgula / órfãs)
         configurarJanelasOperacoesAnteriores();
 
-        // O. Toolbar "Corrigir Dependências" e filtro de inativos ao Copiar Sequência
+        // O. Toolbar "Corrigir Dependências", filtro de inativos ao Copiar e coluna "Operações" somente ativas na listagem
         configurarGridsOperacoesSequencia();
         configurarJanelasCopiarSequencia();
+        configurarListViewsSequenciaDeOperacao();
     } catch(err) {
         // Silencioso para não gerar exceções não capturadas
     }
