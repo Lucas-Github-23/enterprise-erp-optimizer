@@ -7286,12 +7286,14 @@ function calcularDependenciaAutomaticaOperacao(novaOp, operacoesExistentes, codi
                 return lista[i];
             }
         }
-        return lista[0];
+        return null;
     }
 
     if (codPosto === '022') {
         var primeiro = obterPrimeiroItem(cabecalhos);
+        if (!primeiro) return '';
         var codPrimeiro = String(primeiro.CodigoDaOperacaoInterno || primeiro.CodigoDaOperacao || '').trim();
+        if (!codPrimeiro || (codNova && codPrimeiro === codNova)) return '';
         return serializarDependenciasOperacao([codPrimeiro]);
     }
 
@@ -7300,7 +7302,9 @@ function calcularDependenciaAutomaticaOperacao(novaOp, operacoesExistentes, codi
         return extrairCodigoPostoOperacao(op) === '022';
     });
     var alvo = ops022.length > 0 ? ops022[ops022.length - 1] : obterPrimeiroItem(cabecalhos);
+    if (!alvo) return '';
     var codAlvo = String(alvo.CodigoDaOperacaoInterno || alvo.CodigoDaOperacao || '').trim();
+    if (!codAlvo || (codNova && codAlvo === codNova)) return '';
     return serializarDependenciasOperacao([codAlvo]);
 }
 
