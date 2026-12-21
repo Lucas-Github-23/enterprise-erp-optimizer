@@ -7442,8 +7442,68 @@ function obterNumeroCodigoOperacao(op) {
     return parseInt(String(op.CodigoDaOperacaoInterno || op.CodigoDaOperacao || '0'), 10) || 0;
 }
 
+var AG_SETORES_PADRAO_SEQUENCIA = {
+    '025': { ordem: 1, nomePadrao: 'RECORTE' },
+    '001': { ordem: 2, nomePadrao: 'SERRALHERIA' },
+    '002': { ordem: 3, nomePadrao: 'FUNILARIA' },
+    '027': { ordem: 4, nomePadrao: 'PREPARACAO E PINTURA' },
+    '009': { ordem: 5, nomePadrao: 'MARCENARIA' },
+    '016': { ordem: 6, nomePadrao: 'ACRILICO' },
+    '026': { ordem: 7, nomePadrao: 'IMPRESSAO' },
+    '020': { ordem: 8, nomePadrao: 'ELETRICA' },
+    '021': { ordem: 9, nomePadrao: 'REVESTIMENTO ACM' },
+    '017': { ordem: 10, nomePadrao: 'PELICULA' },
+    '022': { ordem: 11, nomePadrao: 'CONFERENCIA E EMBALAGEM' },
+    '023': { ordem: 12, nomePadrao: 'EXPEDIÇAO' }
+};
+
+var AG_SETORES_IGNORADOS_SEQUENCIA = {
+    '028': true
+};
+
+function obterNomeExatoPostoOperacao(op) {
+    if (!op || typeof op !== 'object') return '';
+    var nomeDireto = (op.NomePostoDeTrabalho !== null && op.NomePostoDeTrabalho !== undefined)
+        ? String(op.NomePostoDeTrabalho).trim()
+        : '';
+    if (nomeDireto) return nomeDireto;
+
+    if (op.IDNomePostoDeTrabalho) {
+        var nomeExtraido = extrairNomeDoPosto(String(op.IDNomePostoDeTrabalho));
+        if (nomeExtraido) return nomeExtraido;
+    }
+
+    var cp = extrairCodigoPostoOperacao(op);
+    if (cp && AG_SETORES_PADRAO_SEQUENCIA[cp]) {
+        return AG_SETORES_PADRAO_SEQUENCIA[cp].nomePadrao;
+    }
+
+    return (op.Descricao !== null && op.Descricao !== undefined) ? String(op.Descricao).trim() : '';
+}
+
+function ehDescricaoExataPosto(op) {
+    if (!op || typeof op !== 'object') return false;
+    var descAtual = (op.Descricao !== null && op.Descricao !== undefined) ? String(op.Descricao).trim() : '';
+    var nomeExato = obterNomeExatoPostoOperacao(op);
+    if (!nomeExato) return true;
+    return descAtual === nomeExato;
+}
+
+function mapearCodigosComMateriaisSequencia(operacoes) {
+    var mapa = {};
+    (operacoes || []).forEach(function(row) {
+        if (!row) return;
+        if (row.EhCabecalho === true || row.EhCabecalho == 1) return;
+        var cod = String(obterValorNaoVazio(row.CodigoDaOperacaoInterno, row.CodigoDaOperacao, '')).trim();
+        if (cod) mapa[cod] = true;
+    });
+    return mapa;
+}
+
 function analisarReordenacaoFinalSequencia(operacoes) {
     var lista = Array.isArray(operacoes) ? operacoes : [];
+    var codigosComMateriais = mapearCodigosComMateriaisSequencia(lista);
+
     var ativos = lista.filter(function(op) {
         if (!op) return false;
         if (!(op.EhCabecalho === true || op.EhCabecalho == 1)) return false;
@@ -7454,56 +7514,123 @@ function analisarReordenacaoFinalSequencia(operacoes) {
         return obterNumeroCodigoOperacao(a) - obterNumeroCodigoOperacao(b);
     });
 
-    var maxNaoFinalCode = 0;
-    var ativos022 = [];
-    var ativos023 = [];
+    var motivos = {
+        foraPadrao: [],
+        duplicadas: [],
+        nomeForaPadrao: [],
+        comMateriais: [],
+        foraDeOrdem: []
+    };
+    var paraInativar = [];
+    var paraInativarSet = {};
+    var mantidasPorPosto = {};
+    var recriarPorPosto = {};
+    var gruposPorPosto = {};
 
+    function marcarInativacao(op, bucket) {
+        if (!op) return;
+        var cod = String(obterValorNaoVazio(op.CodigoDaOperacaoInterno, op.CodigoDaOperacao, '')).trim();
+        var chave = cod || String(op.ID || '');
+        if (chave && paraInativarSet[chave]) return;
+        if (chave) paraInativarSet[chave] = true;
+        paraInativar.push(op);
+        if (bucket && Array.isArray(motivos[bucket])) {
+            motivos[bucket].push(op);
+        }
+    }
+
+    // 1. Classifica setores ativos (ignora 028, marca fora do padrao, agrupa os 12 padroes)
     ativos.forEach(function(op) {
         var cp = extrairCodigoPostoOperacao(op);
-        var num = obterNumeroCodigoOperacao(op);
-        if (cp === '022') {
-            ativos022.push(op);
-        } else if (cp === '023') {
-            ativos023.push(op);
-        } else if (num > maxNaoFinalCode) {
-            maxNaoFinalCode = num;
+        if (AG_SETORES_IGNORADOS_SEQUENCIA[cp]) return;
+        if (!AG_SETORES_PADRAO_SEQUENCIA[cp]) {
+            marcarInativacao(op, 'foraPadrao');
+            return;
+        }
+        if (!gruposPorPosto[cp]) gruposPorPosto[cp] = [];
+        gruposPorPosto[cp].push(op);
+    });
+
+    // 2. Deduplica e valida descricao exata + ausencia de vinculo de materiais
+    Object.keys(gruposPorPosto).forEach(function(cp) {
+        var grupo = gruposPorPosto[cp];
+        var limpas = [];
+        var sujas = [];
+
+        grupo.forEach(function(op) {
+            var cod = String(obterValorNaoVazio(op.CodigoDaOperacaoInterno, op.CodigoDaOperacao, '')).trim();
+            var temMat = Boolean(cod && codigosComMateriais[cod]);
+            var nomeOk = ehDescricaoExataPosto(op);
+            if (!temMat && nomeOk) {
+                limpas.push(op);
+            } else {
+                sujas.push({ op: op, temMat: temMat });
+            }
+        });
+
+        if (limpas.length >= 1) {
+            mantidasPorPosto[cp] = limpas[0];
+            for (var i = 1; i < limpas.length; i++) {
+                marcarInativacao(limpas[i], 'duplicadas');
+            }
+            sujas.forEach(function(item) {
+                marcarInativacao(item.op, item.temMat ? 'comMateriais' : 'nomeForaPadrao');
+            });
+        } else {
+            sujas.forEach(function(item, idx) {
+                if (idx === 0) {
+                    marcarInativacao(item.op, item.temMat ? 'comMateriais' : 'nomeForaPadrao');
+                } else {
+                    marcarInativacao(item.op, 'duplicadas');
+                }
+            });
+            recriarPorPosto[cp] = grupo[grupo.length - 1];
         }
     });
 
-    var precisaMover022 = ativos022.length > 0 && (
-        ativos022.some(function(op) { return obterNumeroCodigoOperacao(op) < maxNaoFinalCode; }) ||
-        ativos022.length > 1
-    );
-
-    var maxCode022 = 0;
-    ativos022.forEach(function(op) {
-        var n = obterNumeroCodigoOperacao(op);
-        if (n > maxCode022) maxCode022 = n;
+    // 3. Garante que 022 e 023 fiquem sempre no final da sequencia (e 023 depois de 022)
+    var vaiCriarNaoFinal = Object.keys(recriarPorPosto).some(function(k) {
+        return k !== '022' && k !== '023';
+    });
+    var maxNaoFinalMantido = 0;
+    Object.keys(mantidasPorPosto).forEach(function(k) {
+        if (k === '022' || k === '023') return;
+        var num = obterNumeroCodigoOperacao(mantidasPorPosto[k]);
+        if (num > maxNaoFinalMantido) maxNaoFinalMantido = num;
     });
 
-    var precisaMover023 = ativos023.length > 0 && (
-        precisaMover022 ||
-        ativos023.some(function(op) { return obterNumeroCodigoOperacao(op) < maxNaoFinalCode; }) ||
-        (maxCode022 > 0 && ativos023.some(function(op) { return obterNumeroCodigoOperacao(op) < maxCode022; })) ||
-        ativos023.length > 1
-    );
-
-    var paraInativar = [];
-    var templatesParaRecriar = [];
-
-    if (precisaMover022) {
-        ativos022.forEach(function(op) { paraInativar.push(op); });
-        templatesParaRecriar.push(ativos022[ativos022.length - 1]);
+    var mantida022 = mantidasPorPosto['022'];
+    if (mantida022 && (vaiCriarNaoFinal || obterNumeroCodigoOperacao(mantida022) < maxNaoFinalMantido)) {
+        marcarInativacao(mantida022, 'foraDeOrdem');
+        delete mantidasPorPosto['022'];
+        recriarPorPosto['022'] = mantida022;
     }
-    if (precisaMover023) {
-        ativos023.forEach(function(op) { paraInativar.push(op); });
-        templatesParaRecriar.push(ativos023[ativos023.length - 1]);
+
+    var mantida023 = mantidasPorPosto['023'];
+    var cod022Mantido = mantidasPorPosto['022'] ? obterNumeroCodigoOperacao(mantidasPorPosto['022']) : 0;
+    if (mantida023 && (
+        vaiCriarNaoFinal ||
+        Boolean(recriarPorPosto['022']) ||
+        obterNumeroCodigoOperacao(mantida023) < maxNaoFinalMantido ||
+        (cod022Mantido > 0 && obterNumeroCodigoOperacao(mantida023) < cod022Mantido)
+    )) {
+        marcarInativacao(mantida023, 'foraDeOrdem');
+        delete mantidasPorPosto['023'];
+        recriarPorPosto['023'] = mantida023;
     }
+
+    var postosRecriar = Object.keys(recriarPorPosto).sort(function(a, b) {
+        var oA = (AG_SETORES_PADRAO_SEQUENCIA[a] && AG_SETORES_PADRAO_SEQUENCIA[a].ordem) || 999;
+        var oB = (AG_SETORES_PADRAO_SEQUENCIA[b] && AG_SETORES_PADRAO_SEQUENCIA[b].ordem) || 999;
+        return oA - oB;
+    });
+    var templatesParaRecriar = postosRecriar.map(function(cp) { return recriarPorPosto[cp]; });
 
     return {
         precisaReordenar: paraInativar.length > 0,
         paraInativar: paraInativar,
-        templatesParaRecriar: templatesParaRecriar
+        templatesParaRecriar: templatesParaRecriar,
+        motivos: motivos
     };
 }
 
@@ -7747,7 +7874,7 @@ function aplicarReordenacaoFinalSequencia(operacoes, plano, modelData, opcoes) {
         var idRef = obterValorNaoVazio(tpl.IdDaReferencia, md.IdDaReferencia, '');
         var idNomeProd = obterValorNaoVazio(tpl.IDNomeProduto, md.IDNomeProduto, '');
         var idItemRef = obterValorNaoVazio(tpl.IDDoItemEReferencia, md.IDDoItemEReferencia, (idProd ? (idProd + '.' + idRef) : ''));
-        var desc = tpl.Descricao || '';
+        var desc = obterNomeExatoPostoOperacao(tpl);
 
         var baseDto = {
             ID: '',
@@ -7790,7 +7917,7 @@ function aplicarReordenacaoFinalSequencia(operacoes, plano, modelData, opcoes) {
             CodigoDaOperacao: undefined,
             Descricao: desc,
             CodigoPostoDeTrabalho: tpl.CodigoPostoDeTrabalho || '',
-            NomePostoDeTrabalho: tpl.NomePostoDeTrabalho || '',
+            NomePostoDeTrabalho: tpl.NomePostoDeTrabalho || desc,
             IDNomePostoDeTrabalho: tpl.IDNomePostoDeTrabalho || tpl.CodigoPostoDeTrabalho || '',
             ValorCusto: 0,
             EhCabecalho: true,
@@ -7800,17 +7927,7 @@ function aplicarReordenacaoFinalSequencia(operacoes, plano, modelData, opcoes) {
         });
         lista.push(novaOp);
         criadas.push(novaOp);
-
-        var filhos = filhosPorCodigo[oldCod] || [];
-        filhos.forEach(function(filho) {
-            var filhoClone = Object.assign({}, filho, {
-                CodigoDaOperacaoInterno: novoCod,
-                CodigoDaOperacao: undefined,
-                Status: 1,
-                ID: opcaoPcp + '|' + (filho.IdDoProduto || idProd) + '|' + (filho.IdDaReferencia || idRef) + '|' + novoCod + '|' + (filho.Descricao || desc) + '|' + (filho.Sequencia || '')
-            });
-            lista.push(filhoClone);
-        });
+        // Operacoes recriadas nao clonam vinculos antigos de materiais (ficam limpas)
     });
 
     lista.sort(function(a, b) {
@@ -8069,11 +8186,27 @@ function configurarGridOperacoesSequencia(grid) {
                                 return;
                             }
 
-                            var resumoInativar = plano.paraInativar.map(function(op) {
-                                return String(op.CodigoDaOperacaoInterno || op.CodigoDaOperacao || '') + ' (' + (extrairCodigoPostoOperacao(op) || op.Descricao || '') + ')';
-                            }).join(', ');
-                            var msgConfirm = 'Foram encontrados setores finais fora de ordem: ' + resumoInativar +
-                                '.<br/><br/>Deseja inativar essas operacoes, recria-las no final da sequencia e corrigir todas as dependencias automaticamente?';
+                            var fmtListaOps = function(arr) {
+                                return arr.map(function(op) {
+                                    return String(op.CodigoDaOperacaoInterno || op.CodigoDaOperacao || '') + ' (' + (extrairCodigoPostoOperacao(op) || op.Descricao || '') + ')';
+                                }).join(', ');
+                            };
+                            var mot = plano.motivos || {};
+                            var linhasResumo = [];
+                            if (mot.duplicadas && mot.duplicadas.length) linhasResumo.push('Duplicadas: ' + fmtListaOps(mot.duplicadas));
+                            if (mot.nomeForaPadrao && mot.nomeForaPadrao.length) linhasResumo.push('Nome fora do padrao: ' + fmtListaOps(mot.nomeForaPadrao));
+                            if (mot.comMateriais && mot.comMateriais.length) linhasResumo.push('Com vinculo de materiais: ' + fmtListaOps(mot.comMateriais));
+                            if (mot.foraPadrao && mot.foraPadrao.length) linhasResumo.push('Setores fora do padrao (apenas inativar): ' + fmtListaOps(mot.foraPadrao));
+                            if (mot.foraDeOrdem && mot.foraDeOrdem.length) linhasResumo.push('022/023 fora de ordem: ' + fmtListaOps(mot.foraDeOrdem));
+                            if (plano.templatesParaRecriar && plano.templatesParaRecriar.length) {
+                                var listaRecriar = plano.templatesParaRecriar.map(function(op) {
+                                    return (extrairCodigoPostoOperacao(op) || '') + ' - ' + obterNomeExatoPostoOperacao(op);
+                                }).join(', ');
+                                linhasResumo.push('Recriar limpas na ordem padrao: ' + listaRecriar);
+                            }
+                            var msgConfirm = 'Alteracoes detectadas para padronizar a sequencia:<br/><br/>' +
+                                linhasResumo.join('<br/>') +
+                                '<br/><br/>Deseja executar automaticamente e corrigir todas as dependencias?';
 
                             if (window.Ext && window.Ext.Msg && typeof window.Ext.Msg.confirm === 'function') {
                                 window.Ext.Msg.confirm('Corrigir Sequência', msgConfirm, function(respBtn) {
@@ -8108,32 +8241,45 @@ function configurarGridOperacoesSequencia(grid) {
                                             plano.paraInativar,
                                             modelData,
                                             function() {
-                                                // Etapa 1: recria operacoes no final SEM dependencias
+                                                // Etapa 1: recria operacoes limpas na ordem padrao SEM dependencias
                                                 var resReord = aplicarReordenacaoFinalSequencia(ops, plano, modelData, { aplicarDependencias: false });
                                                 if (modelObj && typeof modelObj.save === 'function') {
-                                                    // Salva 1: registra as novas operacoes no banco antes de referenciar dependencias
-                                                    salvarModeloSequenciaOperacoes(
-                                                        modelObj,
-                                                        ops,
-                                                        grid,
-                                                        function() {
-                                                            // Etapa 2: aplica dependencias padrao e executa Save 2
-                                                            corrigirDependenciasSequenciaOperacoes(ops);
-                                                            salvarModeloSequenciaOperacoes(
-                                                                modelObj,
-                                                                ops,
-                                                                grid,
-                                                                function() {
-                                                                    finalizarUiReord('Sequencia reorganizada (' + plano.paraInativar.length + ' inativada(s), ' + resReord.criadas.length + ' recriada(s)), dependencias aplicadas e salvas.');
-                                                                },
-                                                                exibirErroReord
-                                                            );
-                                                        },
-                                                        exibirErroReord
-                                                    );
+                                                    if (resReord.criadas.length > 0) {
+                                                        // Save 1: registra as novas operacoes no banco antes de referenciar dependencias
+                                                        salvarModeloSequenciaOperacoes(
+                                                            modelObj,
+                                                            ops,
+                                                            grid,
+                                                            function() {
+                                                                // Save 2: aplica dependencias padrao e salva
+                                                                corrigirDependenciasSequenciaOperacoes(ops);
+                                                                salvarModeloSequenciaOperacoes(
+                                                                    modelObj,
+                                                                    ops,
+                                                                    grid,
+                                                                    function() {
+                                                                        finalizarUiReord('Sequencia padronizada (' + plano.paraInativar.length + ' inativada(s), ' + resReord.criadas.length + ' recriada(s)), dependencias aplicadas e salvas.');
+                                                                    },
+                                                                    exibirErroReord
+                                                                );
+                                                            },
+                                                            exibirErroReord
+                                                        );
+                                                    } else {
+                                                        corrigirDependenciasSequenciaOperacoes(ops);
+                                                        salvarModeloSequenciaOperacoes(
+                                                            modelObj,
+                                                            ops,
+                                                            grid,
+                                                            function() {
+                                                                finalizarUiReord('Sequencia padronizada (' + plano.paraInativar.length + ' inativada(s)), dependencias aplicadas e salvas.');
+                                                            },
+                                                            exibirErroReord
+                                                        );
+                                                    }
                                                 } else {
                                                     corrigirDependenciasSequenciaOperacoes(ops);
-                                                    finalizarUiReord('Sequencia reorganizada (' + plano.paraInativar.length + ' inativada(s), ' + resReord.criadas.length + ' recriada(s)) e dependencias corrigidas. Clique em Salvar para gravar.');
+                                                    finalizarUiReord('Sequencia padronizada (' + plano.paraInativar.length + ' inativada(s), ' + resReord.criadas.length + ' recriada(s)) e dependencias corrigidas. Clique em Salvar para gravar.');
                                                 }
                                             },
                                             exibirErroReord
@@ -8518,10 +8664,55 @@ function configurarOrdenacaoListaSequencia(grid) {
     }
 }
 
+function transformarColunasListaSequencia(colunasOriginais) {
+    if (!Array.isArray(colunasOriginais)) return colunasOriginais;
+    return colunasOriginais.map(function(col) {
+        if (!col) return col;
+        var clone = Object.assign({}, col);
+        if (clone.dataIndex === 'OpcaoPcp') {
+            clone.hidden = true;
+        } else if (clone.dataIndex === 'IDReferenciaProduto') {
+            clone.width = 22;
+        } else if (clone.dataIndex === 'NomeProduto') {
+            clone.width = 78;
+        } else if (clone.dataIndex === 'Descricao') {
+            clone.width = 145;
+        }
+        return clone;
+    });
+}
+
 function configurarListViewSequenciaDeOperacao(grid) {
     if (!grid || grid.isDestroyed || !isListViewSequenciaOperacao(grid)) return;
     var store = typeof grid.getStore === 'function' ? grid.getStore() : grid.store;
     if (!store) return;
+
+    if (!grid._agListaColunasAjustadas && grid.headerCt && typeof grid.headerCt.getGridColumns === 'function') {
+        try {
+            var colsAtuais = grid.headerCt.getGridColumns() || [];
+            var alterouCol = false;
+            colsAtuais.forEach(function(col) {
+                if (!col) return;
+                if (col.dataIndex === 'OpcaoPcp' && !col.hidden) {
+                    if (typeof col.hide === 'function') col.hide();
+                    else if (typeof col.setVisible === 'function') col.setVisible(false);
+                    alterouCol = true;
+                } else if (col.dataIndex === 'NomeProduto') {
+                    col.flex = 78;
+                    alterouCol = true;
+                } else if (col.dataIndex === 'Descricao') {
+                    col.flex = 145;
+                    alterouCol = true;
+                }
+            });
+            if (alterouCol && typeof grid.headerCt.doLayout === 'function') {
+                grid.headerCt.doLayout();
+            } else if (alterouCol && typeof grid.doLayout === 'function') {
+                grid.doLayout();
+            }
+            grid._agListaColunasAjustadas = true;
+        } catch (e) {}
+    }
 
     configurarOrdenacaoListaSequencia(grid);
 
@@ -9126,7 +9317,20 @@ function hookControllersDeSequenciaDeOperacao() {
             if (!lp || lp._agListaAtivasGridHooked) return;
             var origListaInit = lp.initComponent;
             lp.initComponent = function() {
-                var ret = origListaInit.apply(this, arguments);
+                var origCallParent = this.callParent;
+                this.callParent = function() {
+                    if (Array.isArray(this.columns)) {
+                        this.columns = transformarColunasListaSequencia(this.columns);
+                        this._agListaColunasAjustadas = true;
+                    }
+                    return origCallParent ? origCallParent.apply(this, arguments) : undefined;
+                };
+                var ret;
+                try {
+                    ret = origListaInit.apply(this, arguments);
+                } finally {
+                    this.callParent = origCallParent;
+                }
                 configurarListViewSequenciaDeOperacao(this);
                 this.on('afterrender', function() {
                     configurarListViewSequenciaDeOperacao(this);
